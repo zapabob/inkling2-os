@@ -1,9 +1,10 @@
 //! HTTPS document retrieval with a freshly validated, pinned destination at each hop.
 
+use inkling2_companion::background_command;
 use std::borrow::Cow;
 use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use url::Url;
 
@@ -103,7 +104,7 @@ fn fetch_once(url: &str) -> Result<(Page, Option<String>), FetchError> {
     }
     let ip = ipv4.ok_or((true, "no public IPv4 address was found"))?;
     let pin = format!("{host}:443:{ip}");
-    let mut child = Command::new("curl")
+    let mut child = background_command("curl")
         .args([
             "--disable",
             "--silent",

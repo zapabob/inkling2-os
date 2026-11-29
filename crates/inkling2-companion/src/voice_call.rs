@@ -6,23 +6,10 @@
 //! 2. Windows native Japanese female SAPI (`Microsoft Haruka Desktop`) with `speed_scale` -> SAPI Rate mapping.
 //! 3. Linux local TTS (`piper` / `espeak-ng`) + `aplay`/`paplay`.
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
+use crate::background_command;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-
-fn voice_command(program: &str) -> Command {
-    #[cfg(windows)]
-    {
-        let mut command = Command::new(program);
-        command.creation_flags(0x08000000);
-        command
-    }
-    #[cfg(not(windows))]
-    Command::new(program)
-}
 
 /// Voice persona configuration.
 #[derive(Debug, Clone)]
@@ -193,7 +180,7 @@ pub fn check_voicevox_health(voicevox_url: &str) -> Result<String, String> {
     if !is_loopback_url(voicevox_url) {
         return Err("VOICEVOX URL must be loopback-only".to_string());
     }
-    let probe = voice_command("curl")
+    let probe = background_command("curl")
         .args([
             "--disable",
             "--noproxy",
@@ -219,7 +206,7 @@ pub fn check_voicevox_health(voicevox_url: &str) -> Result<String, String> {
 pub fn play_wav_file(wav_path: &Path) -> Result<(), String> {
     if cfg!(target_os = "windows") {
         let script = r#"$p = New-Object System.Media.SoundPlayer $env:INKLING2_PLAY_WAV; try { $p.PlaySync() } finally { $p.Dispose() }"#;
-        let st = voice_command("powershell")
+        let st = background_command("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .env("INKLING2_PLAY_WAV", wav_path)
             .status()
@@ -231,7 +218,7 @@ pub fn play_wav_file(wav_path: &Path) -> Result<(), String> {
         }
     } else {
         for player in ["aplay", "paplay"] {
-            if let Ok(st) = voice_command(player).arg(wav_path).status()
+            if let Ok(st) = background_command(player).arg(wav_path).status()
                 && st.success()
             {
                 return Ok(());
@@ -257,7 +244,7 @@ pub fn speak_text(
     if check_voicevox_health(&persona.voicevox_url).is_ok() {
         let base = persona.voicevox_url.trim_end_matches('/');
         let q_url = format!("{base}/audio_query?speaker={}", persona.voicevox_speaker_id);
-        let q = voice_command("curl")
+        let q = background_command("curl")
             .args([
                 "--disable",
                 "--noproxy",
@@ -287,7 +274,7 @@ pub fn speak_text(
                     &temp.0
                 }
             };
-            let synth = voice_command("curl")
+            let synth = background_command("curl")
                 .args([
                     "--disable",
                     "--noproxy",
@@ -346,7 +333,7 @@ try {
   $s.Rate = [int]$env:INKLING2_TTS_RATE
   $s.Speak($env:INKLING2_TTS_TEXT)
 } finally { $s.Dispose() }"#;
-        let mut command = voice_command("powershell");
+        let mut command = background_command("powershell");
         command
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .env("INKLING2_TTS_TEXT", text)

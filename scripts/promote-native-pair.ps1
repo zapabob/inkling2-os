@@ -162,9 +162,10 @@ if ($Stage -eq 'Install') {
     }
     $menu = [Environment]::GetFolderPath('Programs')
     $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $menu 'Inkling2-OS.lnk'))
-    $shortcut.TargetPath = (Get-Command pwsh.exe).Source
+    $pwsh = (Get-Command pwsh.exe).Source
+    $shortcut.TargetPath = Join-Path ([Environment]::SystemDirectory) 'conhost.exe'
     $launcher = (Resolve-Path (Join-Path $installation '../scripts/start-windows-console.ps1')).Path
-    $shortcut.Arguments = '-NoProfile -WindowStyle Hidden -File "' + $launcher + '" -Open -Port ' + $Port + ' -ModelsDir "' + $source.DirectoryName + '"'
+    $shortcut.Arguments = '--headless "' + $pwsh + '" -NoProfile -WindowStyle Hidden -File "' + $launcher + '" -Open -Port ' + $Port + ' -ModelsDir "' + $source.DirectoryName + '"'
     if ($Resident) { $shortcut.Arguments += ' -Resident -PreloadModel "' + $PreloadModel + '"' }
     if ($SkipUsbCache) { $shortcut.Arguments += ' -SkipUsbCache' }
     $shortcut.WorkingDirectory = Split-Path $installation

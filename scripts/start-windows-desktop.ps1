@@ -20,8 +20,8 @@ if ($RegisterAtLogon) {
     $shell = New-Object -ComObject WScript.Shell
     foreach ($folder in 'Programs','Startup') {
         $link = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath($folder)) 'Inkling2 Desktop.lnk'))
-        $link.TargetPath = $pwsh
-        $link.Arguments = $arguments
+        $link.TargetPath = Join-Path ([Environment]::SystemDirectory) 'conhost.exe'
+        $link.Arguments = '--headless "' + $pwsh + '" ' + $arguments
         $link.WorkingDirectory = $PSScriptRoot
         $link.WindowStyle = 7
         $link.Save()

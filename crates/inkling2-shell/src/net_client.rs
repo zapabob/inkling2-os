@@ -7,9 +7,9 @@
 //! - Strict path-traversal validation on model filenames
 //! - Explicit connect/read timeouts and bounded retries
 
+use inkling2_companion::background_command;
 use std::io::Write;
 use std::path::Path;
-use std::process::Command;
 
 use crate::public_browser::fetch_public_https;
 
@@ -46,7 +46,10 @@ pub fn cmd_net_status(out: &mut impl Write) {
         "Inkling2-OS Network Status (TLS 1.2+ / Default-Deny Inbound):"
     );
     if cfg!(target_os = "linux") {
-        if let Ok(o) = Command::new("/sbin/ip").args(["-br", "addr"]).output() {
+        if let Ok(o) = background_command("/sbin/ip")
+            .args(["-br", "addr"])
+            .output()
+        {
             let _ = out.write_all(&o.stdout);
         }
     } else {
@@ -56,7 +59,7 @@ pub fn cmd_net_status(out: &mut impl Write) {
             std::env::consts::OS
         );
     }
-    let probe = Command::new("curl")
+    let probe = background_command("curl")
         .args([
             "-sS",
             "-I",
@@ -132,7 +135,7 @@ pub fn cmd_hf_pull(repo: &str, filename: &str, models_dir: &Path, out: &mut impl
         "Downloading {url} -> {} (resumable TLS 1.2+)...",
         dest.display()
     );
-    let status = Command::new("curl")
+    let status = background_command("curl")
         .args([
             "-f",
             "-L",

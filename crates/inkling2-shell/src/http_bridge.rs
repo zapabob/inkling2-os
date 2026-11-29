@@ -7,11 +7,11 @@
 //! - Strictly typed, allowlisted endpoints (NO arbitrary shell execution endpoint)
 //! - Bounded request body size (256 KiB max)
 
+use inkling2_companion::background_command;
 use std::env;
 use std::io::{BufReader, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -125,7 +125,7 @@ fn query_gpu_devices() -> Option<Vec<GpuTelemetry>> {
 }
 
 fn query_gpu_csv(fields: &str) -> Option<String> {
-    let out = Command::new("nvidia-smi")
+    let out = background_command("nvidia-smi")
         .args([
             format!("--query-gpu={fields}").as_str(),
             "--format=csv,noheader,nounits",
@@ -389,7 +389,7 @@ fn forward_chat(ctx: &BridgeContext, body: &Value) -> Option<String> {
             escape_config(key)
         ));
     }
-    let mut child = Command::new("curl")
+    let mut child = background_command("curl")
         .args([
             "--disable",
             "--silent",
@@ -829,7 +829,7 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
             }
         }
         ("POST", "/v1/gpu/bench-tc") => {
-            match Command::new(&ctx.engine_bin).arg("bench-tc").output() {
+            match background_command(&ctx.engine_bin).arg("bench-tc").output() {
                 Ok(o) => {
                     let stderr_log = String::from_utf8_lossy(&o.stderr);
                     let stdout_log = String::from_utf8_lossy(&o.stdout);

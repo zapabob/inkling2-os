@@ -444,7 +444,9 @@ fn handle_command(
 
 fn open_browser(url: &str) {
     if cfg!(target_os = "windows") {
-        let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+        let _ = inkling2_companion::background_command("cmd")
+            .args(["/C", "start", "", url])
+            .spawn();
     } else {
         let _ = Command::new("xdg-open").arg(url).spawn();
     }

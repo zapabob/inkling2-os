@@ -1,7 +1,8 @@
 //! One CUDA model per bridge. Only the bridge owns the worker's private pipes.
+use inkling2_companion::background_command;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -24,7 +25,7 @@ pub struct ResidentEngine {
 
 impl ResidentEngine {
     pub fn start(binary: &Path, model: &Path, capacity: usize) -> Result<Self, InferenceError> {
-        let mut command = Command::new(binary);
+        let mut command = background_command(binary);
         command
             .arg("serve-token-ids")
             .arg(model)
@@ -36,11 +37,6 @@ impl ResidentEngine {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-        }
         let mut child = command.spawn().map_err(|_| LOST)?;
         let (Some(mut input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = child.kill();

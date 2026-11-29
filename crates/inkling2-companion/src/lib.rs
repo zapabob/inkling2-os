@@ -11,3 +11,17 @@ pub mod memory45;
 pub mod neural_memory45;
 pub mod permission_broker;
 pub mod voice_call;
+
+/// Build a child process for background services, including redirected CLI programs.
+pub fn background_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let mut child = std::process::Command::new(program);
+        child.creation_flags(CREATE_NO_WINDOW);
+        child
+    }
+    #[cfg(not(windows))]
+    std::process::Command::new(program)
+}

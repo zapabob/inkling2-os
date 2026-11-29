@@ -5,10 +5,8 @@
 //! and explicit privacy/stop controls. Vision patch geometry is NOT assumed to be 40x40 unless
 //! explicitly opted in via `CameraConfig::patch_align`.
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
+use crate::background_command;
 use std::path::Path;
-use std::process::Command;
 
 /// Default capture width (640x480 per Neon Phase 1.1 baseline).
 pub const DEFAULT_CAPTURE_WIDTH: u32 = 640;
@@ -57,17 +55,6 @@ impl Default for CameraConfig {
             motion_threshold: 6.0,
         }
     }
-}
-
-fn hidden_command(program: &str) -> Command {
-    #[cfg(windows)]
-    {
-        let mut cmd = Command::new(program);
-        cmd.creation_flags(0x08000000);
-        cmd
-    }
-    #[cfg(not(windows))]
-    Command::new(program)
 }
 
 fn resolve_ffmpeg_binary() -> String {
@@ -162,7 +149,7 @@ pub fn detect_camera_devices() -> Vec<CameraDevice> {
     if cfg!(target_os = "windows") {
         // 1. Prefer DirectShow device enumeration via FFmpeg when available (exact capture names).
         let ffmpeg_bin = resolve_ffmpeg_binary();
-        if let Ok(out) = hidden_command(&ffmpeg_bin)
+        if let Ok(out) = background_command(&ffmpeg_bin)
             .args([
                 "-hide_banner",
                 "-list_devices",
@@ -181,7 +168,7 @@ pub fn detect_camera_devices() -> Vec<CameraDevice> {
         // 2. Supplement with Windows PnP Camera / Image class devices via CIM (Media Foundation ready).
         if devices.is_empty() {
             let ps = r#"Get-CimInstance Win32_PnPEntity | Where-Object { ($_.PNPClass -eq 'Camera' -or $_.PNPClass -eq 'Image') -and $_.Status -eq 'OK' } | ForEach-Object { $_.Name }"#;
-            if let Ok(out) = hidden_command("powershell")
+            if let Ok(out) = background_command("powershell")
                 .args(["-NoProfile", "-NonInteractive", "-Command", ps])
                 .output()
                 && out.status.success()
@@ -249,7 +236,7 @@ pub fn capture_webcam_frame(cfg: &CameraConfig, out_jpg: &Path) -> Result<String
     validate_device_id(&selected_id)?;
 
     let output = if cfg!(target_os = "linux") {
-        hidden_command(&ffmpeg_bin)
+        background_command(&ffmpeg_bin)
             .args([
                 "-y",
                 "-f",
@@ -265,7 +252,7 @@ pub fn capture_webcam_frame(cfg: &CameraConfig, out_jpg: &Path) -> Result<String
             .output()
     } else {
         let dshow_input = format!("video={selected_id}");
-        hidden_command(&ffmpeg_bin)
+        background_command(&ffmpeg_bin)
             .args([
                 "-y",
                 "-f",

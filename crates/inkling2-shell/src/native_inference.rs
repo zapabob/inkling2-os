@@ -1,8 +1,9 @@
 //! Adapter for the shipped Windows engine's stdin/stdout protocol.
 
+use inkling2_companion::background_command;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -235,7 +236,7 @@ pub fn generate(
             "the model returned an invalid output token sequence",
         ));
     }
-    let mut child = Command::new(engine)
+    let mut child = background_command(engine)
         .arg("generate-token-ids")
         .arg(&model.path)
         .arg("--context")
