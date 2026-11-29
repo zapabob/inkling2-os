@@ -8,7 +8,8 @@ param(
     [ValidateRange(1024,65535)][int]$Port = 18081,
     [ValidateRange(0,65535)][int]$RustXngPort = 29483,
     [switch]$Resident,
-    [ValidatePattern('^[A-Za-z0-9._-]+$')][string]$PreloadModel = 'Inkling-2-Mini-SQ-15-abliterated',
+    [ValidatePattern('^[A-Za-z0-9._-]+$')][string]$PreloadModel,
+    [switch]$UseUsbCache,
     [switch]$SkipUsbCache,
     [string]$UsbWriteLog,
     [string]$UsbVerification,
@@ -141,7 +142,7 @@ if ($Stage -eq 'Install') {
     $launch = @{
         Port = $Port; ShellPath = $shell; EnginePath = $engine; ModelsDir = $modelsDir
         PreviewDir = Join-Path $osRepo 'docs'; RustXngPort = $RustXngPort
-        Resident = $Resident; PreloadModel = $PreloadModel; SkipUsbCache = $SkipUsbCache
+        Resident = $Resident; PreloadModel = $PreloadModel; UseUsbCache = $UseUsbCache; SkipUsbCache = $SkipUsbCache
     }
     if ($listener.Count) {
         $previousBridge = Get-Process -Id $service.ProcessId
@@ -175,7 +176,11 @@ if ($Stage -eq 'Install') {
     $shortcut.TargetPath = Join-Path ([Environment]::SystemDirectory) 'conhost.exe'
     $launcher = (Resolve-Path (Join-Path $installation '../scripts/start-windows-console.ps1')).Path
     $shortcut.Arguments = '--headless "' + $pwsh + '" -NoProfile -WindowStyle Hidden -File "' + $launcher + '" -Open -Port ' + $Port + ' -ModelsDir "' + $modelsDir + '"'
-    if ($Resident) { $shortcut.Arguments += ' -Resident -PreloadModel "' + $PreloadModel + '"' }
+    if ($Resident) {
+        $shortcut.Arguments += ' -Resident'
+        if ($PreloadModel) { $shortcut.Arguments += ' -PreloadModel "' + $PreloadModel + '"' }
+    }
+    if ($UseUsbCache -and !$SkipUsbCache) { $shortcut.Arguments += ' -UseUsbCache' }
     if ($SkipUsbCache) { $shortcut.Arguments += ' -SkipUsbCache' }
     $shortcut.WorkingDirectory = Split-Path $installation
     $shortcut.WindowStyle = 7

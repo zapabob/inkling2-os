@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.2 for Windows
+
+Sign-in starts an idle loopback bridge for Strata. The desktop remains on the desktop and Start menu shortcuts. The Windows launcher activates an external USB scratch location only when explicitly requested.
+
 ## 1.5.1 for Windows
 
 The resident launcher accepts a startup context through `INKLING2_PRELOAD_CONTEXT`. Long native replies receive a decode budget and desktop keepalive. Windows SBOM entries for workspace crates use stable package references.

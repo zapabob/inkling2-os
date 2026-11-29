@@ -1,8 +1,8 @@
-# Inkling2 Desktop 1.5.1
+# Inkling2 Desktop 1.5.2
 
 Inkling2 Desktop runs a resident SC117 model on your Windows GPU. Open chat, documents, web search and applications from the desktop, or connect Hermes and Strata to the same model. NEON adds console APIs for system inspection, explicit memory, camera status and queued speech.
 
-[Windows console ZIP and checksums](https://github.com/zapabob/inkling2-os/releases/tag/v1.5.1) · [Matching CUDA engine and runtime DLLs](https://github.com/zapabob/inkling2-cuda-engine/releases/tag/v1.5.1) · [Linux diagnostic releases](https://github.com/zapabob/inkling2-os/releases?q=linux)
+[Windows console ZIP and checksums](https://github.com/zapabob/inkling2-os/releases/tag/v1.5.2) · [Matching CUDA engine and runtime DLLs](https://github.com/zapabob/inkling2-cuda-engine/releases/tag/v1.5.2) · [Linux diagnostic releases](https://github.com/zapabob/inkling2-os/releases?q=linux)
 
 ![Windows desktop with the model and context selectors](docs/media/inkling2-desktop-131k.png)
 
@@ -66,7 +66,11 @@ Use an RTX 5060 Ti 16 GB or a compatible Blackwell `sm_120a` system with a CUDA 
 ./scripts/start-windows-desktop.ps1 -ModelsDir 'C:/Models/SC117'
 ```
 
-Both commands should print `1.5.1`. To create the Start menu and sign-in shortcuts, run the same desktop command with `-RegisterAtLogon`. Add `-SkipUsbCache` to keep a removable drive available for other work. An existing qualified installation can be upgraded in place using the install stage below.
+Both binaries should report `1.5.2`. To install the desktop and Start menu shortcuts and register the local Strata bridge at sign-in, run the desktop launcher with `-RegisterAtLogon`. The sign-in shortcut opens a headless loopback bridge with zero model workers. Open **Inkling2 Desktop** or send an inference request from Strata to use the model. The bridge has one resident worker after the first model request and reuses it for compatible requests.
+
+For a CHiPS installation, pass the directory on C: with `-ModelsDir` and set `-PreloadModel Inkling-2-Mini-SQv2-20-CHiPS` for the desktop shortcut. That setting applies when the desktop starts a new local bridge. A desktop connected to an already-running sign-in bridge sends its first request to the idle bridge. The sign-in shortcut always starts idle.
+
+The Windows launcher uses internal storage for scratch caching by default. To opt in to removable scratch storage, start a new console with `-UseUsbCache` and set `INKLING2_EXPERT_USB_DIR` to the desired writable directory if the drive is not discovered automatically. The model can stay on the internal NVMe. An existing qualified installation can be upgraded in place using the install stage below.
 
 ## Chat, files and web
 
@@ -103,7 +107,7 @@ $pair = @{ QualificationDir = $qualification; EngineRepo = $engine; Port = 18083
 
 Qualification tests CUDA, the tokenizer, one-shot generation and 131,072-context resident generation on all three weights. The receipt binds the sources, binaries and archives by SHA-256. Installation keeps rollback copies and preserves the original directory and desktop shortcuts. Verify the versions, installed chat reply and resident state.
 
-Push the qualified revisions to both main branches and dispatch the OS `release.yml` workflow on main. After OS validation, OS staging and engine CI pass on those revisions, publish with `./scripts/promote-native-pair.ps1 @pair -Stage Publish -Tag v1.5.1`. Each repository publishes checksums for its own assets.
+Push the qualified revisions to both main branches and dispatch the OS `release.yml` workflow on main. After OS validation, OS staging and engine CI pass on those revisions, publish with `./scripts/promote-native-pair.ps1 @pair -Stage Publish -Tag v1.5.2`. Each repository publishes checksums for its own assets.
 
 ## Linux diagnostic ISO
 
