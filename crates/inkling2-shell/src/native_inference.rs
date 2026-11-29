@@ -40,8 +40,10 @@ const MIB: u64 = 1024 * 1024;
 // Each request loads the model. The reported v0.1.0 cold load alone took about 390 seconds.
 pub const LOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
-pub fn request_timeout(input_tokens: usize) -> Duration {
-    LOAD_TIMEOUT + Duration::from_secs((input_tokens.saturating_sub(512) as u64) * 4)
+pub fn request_timeout(input_tokens: usize, output_limit: u64) -> Duration {
+    let extra_input = (input_tokens.saturating_sub(512) as u64) * 4;
+    let extra_output = output_limit.saturating_sub(128) * 4;
+    LOAD_TIMEOUT + Duration::from_secs(extra_input + extra_output)
 }
 
 pub fn context_capacity(body: &Value, required: usize) -> Result<usize, InferenceError> {
@@ -212,7 +214,7 @@ pub fn generate(
     if !engine.is_file() {
         return Err(("503 Service Unavailable", "native executable is missing"));
     }
-    let timeout = request_timeout(prompt.input_ids.len());
+    let timeout = request_timeout(prompt.input_ids.len(), max);
     let csv = |ids: &[u32]| ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
     let mut request = format!(
         "{max}\t{}\t{}",
@@ -288,6 +290,16 @@ pub fn generate(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn long_generation_has_time_for_both_prefill_and_decode() {
+        assert_eq!(request_timeout(29, 8), LOAD_TIMEOUT);
+        assert_eq!(request_timeout(512, 128), LOAD_TIMEOUT);
+        assert_eq!(
+            request_timeout(513, 1024),
+            LOAD_TIMEOUT + Duration::from_secs(3588)
+        );
+    }
 
     #[test]
     fn validates_roles_and_limits_without_silent_truncation() {

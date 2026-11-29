@@ -34,11 +34,19 @@ foreach ($file in 'NOTICE.txt','LICENSE-APACHE-2.0.txt') {
 
 $included = @{}
 foreach ($node in $graph.resolve.nodes) { $included[$node.id] = $true }
+$references = @{}
+foreach ($package in $graph.packages) {
+    $references[$package.id] = if ($graph.workspace_members -contains $package.id) {
+        "urn:inkling2-os:cargo:$($package.name):$($package.version)"
+    } else {
+        $package.id
+    }
+}
 $components = foreach ($package in $graph.packages) {
     if (-not $included.ContainsKey($package.id)) { continue }
     $component = @{
         type='library'; name=$package.name; version=$package.version
-        'bom-ref'=$package.id
+        'bom-ref'=$references[$package.id]
         purl="pkg:cargo/$($package.name)@$($package.version)"
     }
     if ($package.license) { $component.licenses = @(@{expression=$package.license}) }
@@ -62,7 +70,7 @@ $components += @{
     hashes=@(@{alg='SHA-256'; content=(Get-FileHash -LiteralPath $tokenizer).Hash.ToLowerInvariant()})
 }
 $dependencies = foreach ($node in $graph.resolve.nodes) {
-    @{ref=$node.id; dependsOn=@($node.dependencies)}
+    @{ref=$references[$node.id]; dependsOn=@($node.dependencies | ForEach-Object { $references[$_] })}
 }
 $sbomFile = 'SBOM-win64.cdx.json'
 @{

@@ -70,6 +70,8 @@ Both commands should print `1.5.1`. To create the Start menu and sign-in shortcu
 
 ## Chat, files and web
 
+Set `INKLING2_PRELOAD_CONTEXT=131072` before launching a resident console to allocate that context on startup. The default is 4,096 and the model's manifest caps the requested value. Long desktop requests keep the connection alive and allocate time for the requested output as well as the input.
+
 Open **Inkling2 に話す**, select a model and send a message. **Context → Auto** selects a worker capacity for the conversation. **131,072 tokens** includes the prompt, history and reserved reply. The three SC117 tiers default to 512 output tokens and accept up to 1,024, within that context. The hardware qualification uses short prompts at the maximum capacity. Full-window recall and throughput are separate measurements.
 
 Finder previews files inside the configured directory. The HTTPS reader fetches public pages and removes scripts. For web search, build the pinned RustXNG v0.32.0 revision from the [GitLab mirror](https://gitlab.com/sahenjp/rustxng-mirror) and run `./scripts/start-rustxng-full.ps1 -Binary 'C:/Tools/rustxng.exe'`. The launcher validates the full search profile and accepts a local configuration through `-Config`. Search queries go to enabled providers. The native Tor launcher opens the signed [Tor Browser](https://www.torproject.org/download/) installed under `%LOCALAPPDATA%/Programs/Tor Browser`.

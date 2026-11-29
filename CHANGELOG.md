@@ -2,6 +2,8 @@
 
 ## 1.5.1 for Windows
 
+The resident launcher accepts a startup context through `INKLING2_PRELOAD_CONTEXT`. Long native replies receive a decode budget and desktop keepalive. Windows SBOM entries for workspace crates use stable package references.
+
 CHiPS can reuse the previous prompt prefix in a resident desktop session. The median of three matching short requests fell from 47.80 s to 3.13 s on an RTX 5060 Ti and RTX 3080. Windows launches background GPU probes and inference workers without opening helper consoles. Pair with CUDA engine 1.5.1.
 
 ## 1.5.0 for Windows

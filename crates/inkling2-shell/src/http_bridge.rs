@@ -1066,7 +1066,7 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
                 } else {
                     native_inference::admit_model(model.trunk_bytes, read_free_vram(), capacity)?;
                 }
-                if prompt.input_ids.len() > 512
+                if (prompt.input_ids.len() > 512 || max > 128)
                     && (streaming || body["desktop_keepalive"].as_bool() == Some(true))
                 {
                     desktop_body =
@@ -1274,10 +1274,21 @@ pub fn run_http_bridge(
             let mut selected = models
                 .iter()
                 .filter(|m| m.path.file_stem().and_then(|v| v.to_str()) == Some(&id));
-            if let Some(model) = selected.next().filter(|_| selected.next().is_none())
-                && let Ok(mut slot) = state.inference_slot.lock()
+            let Some(model) = selected.next().filter(|_| selected.next().is_none()) else {
+                return;
+            };
+            let requested = env::var("INKLING2_PRELOAD_CONTEXT")
+                .ok()
+                .and_then(|n| n.parse::<usize>().ok())
+                .filter(|n| (1..=crate::native_prompt::MAX_CONTEXT_IDS).contains(n))
+                .unwrap_or(4096);
+            let limit = crate::native_prompt::load_manifest(model)
+                .as_ref()
+                .map_or(4096, crate::native_prompt::manifest_limit);
+            if let Ok(mut slot) = state.inference_slot.lock()
                 && slot.is_none()
-                && let Err((_, reason)) = ensure_resident(&state, &mut slot, model, 4096)
+                && let Err((_, reason)) =
+                    ensure_resident(&state, &mut slot, model, requested.min(limit))
             {
                 eprintln!("Model preload: {reason}");
             }
