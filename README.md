@@ -1,10 +1,23 @@
-# Inkling2 Desktop 1.4.0
+# Inkling2 Desktop 1.5.0
 
 Inkling2 Desktop runs a resident SC117 model on your Windows GPU. Open chat, documents, web search and applications from the desktop, or connect Hermes and Strata to the same model. NEON adds console APIs for system inspection, explicit memory, camera status and queued speech.
 
-[Windows console ZIP and checksums](https://github.com/zapabob/inkling2-os/releases/tag/v1.4.0) · [Matching CUDA engine and runtime DLLs](https://github.com/zapabob/inkling2-cuda-engine/releases/tag/v1.4.0) · [Linux diagnostic releases](https://github.com/zapabob/inkling2-os/releases?q=linux)
+[Windows console ZIP and checksums](https://github.com/zapabob/inkling2-os/releases/tag/v1.5.0) · [Matching CUDA engine and runtime DLLs](https://github.com/zapabob/inkling2-cuda-engine/releases/tag/v1.5.0) · [Linux diagnostic releases](https://github.com/zapabob/inkling2-os/releases?q=linux)
 
 ![Windows desktop with the model and context selectors](docs/media/inkling2-desktop-131k.png)
+
+## CHiPS on Windows with two GPUs
+
+The RTX 5060 Ti 16 GB runs the transformer. When an RTX 3080 10 GB has room, the engine places the 883.4 MiB BF16 vocabulary projection on it. The engine allocates expert-cache slots at startup and reads an expert from the original model file when a token first routes to it.
+
+| Installed desktop at 131,072 context capacity | Previous engine | First-use loading and two GPUs |
+| --- | ---: | ---: |
+| HTTP request to engine ready | 93.71 s | 22.42 s |
+| HTTP request to the first correct answer | 121.11 s | 82.25 s |
+
+Each column is one fresh worker on the same Windows PC with CUDA 13.5, the same 18.04 GiB CHiPS pack on SATA SSD, and the same question, *What is 2 + 2? Reply only with the digit.* Both returned **4** with a stop token (29 prompt tokens, output limit 8). Repeating the question on the new resident worker took 22.96 s.
+
+At 4,096 context capacity, two isolated cold trials per build gave median engine-ready times of 128.23 s and 21.22 s. The old startup spent 62.18 s loading experts into VRAM and 31.80 s loading experts into pinned RAM (medians). The new loader fetched 1,690 experts on the first question and zero additional experts on the repeat. A single-GPU control reached ready in 18.37 s on the new loader. The main startup saving came from deferred reads. [Engine benchmark, controls and settings](https://github.com/zapabob/inkling2-cuda-engine/blob/v1.5.0/README.md#windows-chips-cold-start-on-two-gpus)
 
 ## Use NEON from a local client
 
@@ -23,7 +36,7 @@ See the [NEON architecture](docs/NEON_ARCHITECTURE.md), [Hermes API and examples
 
 ## Windows console
 
-In resident mode the Windows launcher enables CUDA 13.5 projection graphs and BF16 Tensor Cores for 16 KiB SQ-20 models. It gives routed weights a separate GPU and host memory budget. First startup can take longer while those weights load. The engine log reports the actual placement, per-request storage wait, graph launches and BF16 kernel launches. Set `INKLING2_SQV2_20_CUDA_GRAPHS` or `INKLING2_SQV2_20_BF16_TENSOR_CORES` to `0` before starting the console to compare the paths independently.
+In resident mode the Windows launcher enables CUDA 13.5 projection graphs and BF16 Tensor Cores for 16 KiB SQ-20 models. It gives routed weights a separate GPU and host memory budget. First use of an expert includes its storage read. Set `INKLING2_SQV2_20_EAGER_PRELOAD=1` to populate resident expert slots before readiness, or `INKLING2_AMPERE_HEAD=0` to keep the output projection on the primary GPU. The engine log reports the actual placement, per-request storage wait, graph launches and BF16 kernel launches. Set `INKLING2_SQV2_20_CUDA_GRAPHS` or `INKLING2_SQV2_20_BF16_TENSOR_CORES` to `0` before starting the console to compare the paths independently.
 
 The desktop also recognises the 16 KiB SQv2 layout used by [Kujira’s CHiPS SQ-20 pack](https://huggingface.co/Kujira/Inkling-2-Mini-Strata-CHiPS-Abliterated). Keep the downloaded `.strata` in place. Pass its directory through `-AdditionalModelsDirs` on `start-windows-console.ps1`, or add the directory to the per-user `INKLING2_ADDITIONAL_MODEL_DIRS` environment variable for desktop launches (separate Windows paths with semicolons). Restart the console and select `Inkling-2-Mini-SQv2-20-CHiPS` from the model menu. The same ID is returned by `/v1/models` and accepted by `/v1/chat/completions`. The pack supplies its chat template and can use the embedded SC117 tokenizer.
 
@@ -38,7 +51,7 @@ Use an RTX 5060 Ti 16 GB or a compatible Blackwell `sm_120a` system with a CUDA 
 ./scripts/start-windows-desktop.ps1 -ModelsDir 'C:/Models/SC117'
 ```
 
-Both commands should print `1.4.0`. To create the Start menu and sign-in shortcuts, run the same desktop command with `-RegisterAtLogon`. Add `-SkipUsbCache` to keep a removable drive available for other work. An existing qualified installation can be upgraded in place using the install stage below.
+Both commands should print `1.5.0`. To create the Start menu and sign-in shortcuts, run the same desktop command with `-RegisterAtLogon`. Add `-SkipUsbCache` to keep a removable drive available for other work. An existing qualified installation can be upgraded in place using the install stage below.
 
 ## Chat, files and web
 
@@ -52,7 +65,7 @@ Choose a custom Chat Completions provider with base URL `http://127.0.0.1:18083/
 
 The model list advertises context and output limits. Each tool turn can select one declared function. Hermes validates and executes it under its own permissions and sends the result back with its call ID. During longer input processing the streaming endpoint sends keepalives, then delivers the completed response as buffered events.
 
-The desktop preloads SQ-15 by default. One model stays resident, with sequence state reset between requests. The SQ-15 desktop profile caps expert placement at 6,144 MiB VRAM and 2,048 MiB pinned RAM and uses the Windows file cache for remaining expert reads. Actual allocations depend on available memory. Classic SQ-10 and SQ-20 retain the 2,048/512 MiB desktop caps. The launcher discovers installed Strata weights and can also use `-AdditionalModelsDirs`. The [engine README](https://github.com/zapabob/inkling2-cuda-engine/blob/v1.4.0/README.md) lists cache controls.
+The desktop preloads SQ-15 by default. One model stays resident, with sequence state reset between requests. The SQ-15 desktop profile caps expert placement at 6,144 MiB VRAM and 2,048 MiB pinned RAM and uses the Windows file cache for remaining expert reads. Actual allocations depend on available memory. Classic SQ-10 and SQ-20 retain the 2,048/512 MiB desktop caps. The launcher discovers installed Strata weights and can also use `-AdditionalModelsDirs`. The [engine README](https://github.com/zapabob/inkling2-cuda-engine/blob/v1.5.0/README.md) lists cache controls.
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:18083/health
@@ -73,7 +86,7 @@ $pair = @{ QualificationDir = $qualification; EngineRepo = $engine; Port = 18083
 
 Qualification tests CUDA, the tokenizer, one-shot generation and 131,072-context resident generation on all three weights. The receipt binds the sources, binaries and archives by SHA-256. Installation keeps rollback copies and preserves the original directory and desktop shortcuts. Verify the versions, installed chat reply and resident state.
 
-Push the qualified revisions to both main branches and dispatch the OS `release.yml` workflow on main. After OS validation, OS staging and engine CI pass on those revisions, publish with `./scripts/promote-native-pair.ps1 @pair -Stage Publish -Tag v1.4.0`. Each repository publishes checksums for its own assets.
+Push the qualified revisions to both main branches and dispatch the OS `release.yml` workflow on main. After OS validation, OS staging and engine CI pass on those revisions, publish with `./scripts/promote-native-pair.ps1 @pair -Stage Publish -Tag v1.5.0`. Each repository publishes checksums for its own assets.
 
 ## Linux diagnostic ISO
 

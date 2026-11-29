@@ -149,6 +149,7 @@
     async function refreshGpu() {
       const r = await api('/v1/gpu/info');
       if (!r.ok || !r.data.available) {
+        $('sb-other-gpus').hidden = true;
         $('sb-gpu-name').textContent = r.status === 401 ? 'Locked' : 'Unavailable';
         return;
       }
@@ -156,6 +157,9 @@
       const shortName = (g.name || 'GPU').replace('NVIDIA GeForce ', '');
       const vramPct = Math.min(100, Math.round((g.memory_used_mib / Math.max(1, g.memory_total_mib)) * 100));
       $('sb-gpu-name').textContent = shortName;
+      const others = (g.other_devices || []).map(name => name.replace('NVIDIA GeForce ', ''));
+      $('sb-other-gpus').hidden = others.length === 0;
+      $('sb-other-gpu-names').textContent = others.join(', ');
       $('sb-gpu-vram').textContent = `${g.memory_used_mib} / ${g.memory_total_mib} MiB`;
       $('sb-vram-bar').style.width = vramPct + '%';
       $('sb-gpu-util').textContent = `${g.utilization_gpu}% · ${g.temperature_c}°C`;

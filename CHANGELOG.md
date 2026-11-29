@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.0 for Windows
+
+Pair with CUDA engine 1.5.0 for first-use CHiPS expert loading and optional RTX 3080 vocabulary projection. The installed 131K desktop reached ready in 22.42 s and returned the first correct answer in 82.25 s on the measured two-GPU host.
+
 ## 1.4.0 for Windows
 
 Discover and preload 16 KiB SQv2 CHiPS alongside classic SC117 models. The Windows resident profile places routed weights across GPU and host memory and uses CUDA projection graphs and compensated BF16 Tensor Core kernels. Pair with engine 1.4.0.

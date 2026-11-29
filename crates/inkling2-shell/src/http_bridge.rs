@@ -50,10 +50,11 @@ pub struct GpuTelemetry {
     pub power_draw_w: f64,
     pub power_limit_w: f64,
     pub clock_sm_mhz: u32,
+    pub compute_cap: String,
 }
 
 /// Parse a single CSV line from:
-/// `nvidia-smi --query-gpu=name,driver_version,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw,power.limit,clocks.sm --format=csv,noheader,nounits`
+/// `nvidia-smi --query-gpu=name,driver_version,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw,power.limit,clocks.sm,compute_cap --format=csv,noheader,nounits`
 pub fn parse_nvidia_smi_csv(line: &str) -> Option<GpuTelemetry> {
     let cols: Vec<&str> = line.split(',').map(str::trim).collect();
     if cols.len() < 9 {
@@ -69,6 +70,7 @@ pub fn parse_nvidia_smi_csv(line: &str) -> Option<GpuTelemetry> {
         power_draw_w: cols[6].parse::<f64>().unwrap_or(0.0),
         power_limit_w: cols[7].parse::<f64>().unwrap_or(0.0),
         clock_sm_mhz: cols[8].parse::<f64>().unwrap_or(0.0) as u32,
+        compute_cap: cols.get(9).copied().unwrap_or_default().to_owned(),
     })
 }
 
@@ -92,10 +94,40 @@ pub fn parse_bench_tc_metrics(output: &str) -> (f64, f64, f64) {
     (bf16, int8, nvfp4)
 }
 
+fn primary_index<'a>(devices: impl Iterator<Item = (&'a str, u64)>) -> Option<usize> {
+    // As in the native engine, choose the largest sm_120a GPU and keep the first tie.
+    devices
+        .enumerate()
+        .filter(|(_, (cap, _))| *cap == "12.0")
+        .max_by_key(|(index, (_, total))| (*total, std::cmp::Reverse(*index)))
+        .map(|(index, _)| index)
+}
+
+fn primary_gpu(devices: &[GpuTelemetry]) -> Option<&GpuTelemetry> {
+    primary_index(
+        devices
+            .iter()
+            .map(|g| (g.compute_cap.as_str(), g.memory_total_mib)),
+    )
+    .and_then(|index| devices.get(index))
+}
+
 pub fn query_live_gpu_telemetry() -> Option<GpuTelemetry> {
+    let devices = query_gpu_devices()?;
+    primary_gpu(&devices).or_else(|| devices.first()).cloned()
+}
+
+fn query_gpu_devices() -> Option<Vec<GpuTelemetry>> {
+    let csv = query_gpu_csv(
+        "name,driver_version,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw,power.limit,clocks.sm,compute_cap",
+    )?;
+    Some(csv.lines().filter_map(parse_nvidia_smi_csv).collect())
+}
+
+fn query_gpu_csv(fields: &str) -> Option<String> {
     let out = Command::new("nvidia-smi")
         .args([
-            "--query-gpu=name,driver_version,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw,power.limit,clocks.sm",
+            format!("--query-gpu={fields}").as_str(),
             "--format=csv,noheader,nounits",
         ])
         .output()
@@ -103,9 +135,7 @@ pub fn query_live_gpu_telemetry() -> Option<GpuTelemetry> {
     if !out.status.success() {
         return None;
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let first = text.lines().find(|l| !l.trim().is_empty())?;
-    parse_nvidia_smi_csv(first)
+    String::from_utf8(out.stdout).ok()
 }
 
 /// Shared state protected by mutex across HTTP worker threads.
@@ -430,18 +460,23 @@ fn ensure_resident(
 }
 
 fn read_free_vram() -> Option<u64> {
-    let out = Command::new("nvidia-smi")
-        .args([
-            "--id=0",
-            "--query-gpu=memory.free",
-            "--format=csv,noheader,nounits",
-        ])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    std::str::from_utf8(&out.stdout).ok()?.trim().parse().ok()
+    primary_free_mib(&query_gpu_csv("compute_cap,memory.total,memory.free")?)
+}
+
+fn primary_free_mib(csv: &str) -> Option<u64> {
+    let devices: Vec<_> = csv
+        .lines()
+        .filter_map(|row| {
+            let mut fields = row.split(',').map(str::trim);
+            Some((
+                fields.next()?,
+                fields.next()?.parse::<u64>().ok()?,
+                fields.next()?.parse::<u64>().ok(),
+            ))
+        })
+        .collect();
+    let index = primary_index(devices.iter().map(|&(cap, total, _)| (cap, total)))?;
+    devices[index].2
 }
 
 fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
@@ -533,27 +568,20 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
             );
         }
         ("GET", "/v1/gpu/info") => {
-            if let Some(g) = query_live_gpu_telemetry() {
-                let json = format!(
-                    r#"{{"available":true,"name":"{}","driver_version":"{}","cuda_target":"13.5-sm_120a","memory_used_mib":{},"memory_total_mib":{},"utilization_gpu":{},"temperature_c":{},"power_draw_w":{:.2},"power_limit_w":{:.2},"clock_sm_mhz":{}}}"#,
-                    json_escape(&g.name),
-                    json_escape(&g.driver_version),
-                    g.memory_used_mib,
-                    g.memory_total_mib,
-                    g.utilization_gpu,
-                    g.temperature_c,
-                    g.power_draw_w,
-                    g.power_limit_w,
-                    g.clock_sm_mhz
-                );
-                send_json(&mut stream, "200 OK", &json);
-            } else {
-                send_json(
-                    &mut stream,
-                    "200 OK",
-                    r#"{"available":false,"cuda_target":"13.5-sm_120a"}"#,
-                );
+            let devices = query_gpu_devices().unwrap_or_default();
+            let mut info = json!({"available": false, "cuda_target": "13.5-sm_120a"});
+            if let Some(g) = primary_gpu(&devices).or_else(|| devices.first()) {
+                info = json!({
+                    "available": true, "cuda_target": "13.5-sm_120a", "name": g.name,
+                    "driver_version": g.driver_version, "memory_used_mib": g.memory_used_mib,
+                    "memory_total_mib": g.memory_total_mib, "utilization_gpu": g.utilization_gpu,
+                    "temperature_c": g.temperature_c, "power_draw_w": g.power_draw_w,
+                    "power_limit_w": g.power_limit_w, "clock_sm_mhz": g.clock_sm_mhz,
+                    "other_devices": devices.iter().filter(|d| !std::ptr::eq(*d, g))
+                        .map(|d| &d.name).collect::<Vec<_>>()
+                });
             }
+            send_json(&mut stream, "200 OK", &info.to_string());
         }
         ("GET", "/health") => {
             let mode = if ctx.local_console {
@@ -1267,4 +1295,23 @@ pub fn run_http_bridge(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod gpu_selection_tests {
+    use super::primary_free_mib;
+
+    #[test]
+    fn admission_uses_free_memory_on_the_largest_compatible_device() {
+        assert_eq!(
+            primary_free_mib("8.6, 10240, 10000\n12.0, 12288, 9000\n12.0, 16384, 6000"),
+            Some(6000)
+        );
+        assert_eq!(
+            primary_free_mib("12.0, 16384, 6000\n12.0, 16384, 8000"),
+            Some(6000)
+        );
+        assert_eq!(primary_free_mib("8.6, 10240, 10000"), None);
+        assert_eq!(primary_free_mib("12.0, 16384, N/A"), None);
+    }
 }
