@@ -430,6 +430,14 @@ fn forward_chat(ctx: &BridgeContext, body: &Value) -> Option<String> {
     String::from_utf8(result.stdout).ok()
 }
 
+fn configured_resident_context() -> usize {
+    env::var("INKLING2_PRELOAD_CONTEXT")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+        .filter(|n| (1..=crate::native_prompt::MAX_CONTEXT_IDS).contains(n))
+        .unwrap_or(4096)
+}
+
 fn ensure_resident(
     ctx: &BridgeContext,
     slot: &mut Option<ResidentEngine>,
@@ -549,6 +557,10 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
                 json!({"state":"busy"})
             };
             value["platform"] = json!(std::env::consts::OS);
+            value["allow_idle_load"] = json!(ctx.resident);
+            if ctx.resident {
+                value["context_preference"] = json!(configured_resident_context());
+            }
             send_json(&mut stream, "200 OK", &value.to_string());
         }
         ("POST", "/v1/engine/unload") if ctx.resident => {
@@ -1060,8 +1072,26 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
                         "requested context exceeds the model manifest limit",
                     ));
                 }
+                let preserve_resident = body["preserve_resident"].as_bool() == Some(true);
+                if preserve_resident && !ctx.resident {
+                    return Err(("409 Conflict", "the bridge is not running in resident mode"));
+                }
+                if preserve_resident && body.get("context_length").is_none() {
+                    capacity = capacity.max(configured_resident_context());
+                }
                 capacity = capacity.min(prompt.model_limit);
                 if ctx.resident {
+                    if preserve_resident
+                        && slot.as_mut().is_some_and(|worker| {
+                            worker.live()
+                                && (worker.model != model.path || worker.capacity < capacity)
+                        })
+                    {
+                        return Err((
+                            "409 Conflict",
+                            "the current resident worker cannot be replaced by this request",
+                        ));
+                    }
                     ensure_resident(ctx, &mut slot, &model, capacity)?;
                 } else {
                     native_inference::admit_model(model.trunk_bytes, read_free_vram(), capacity)?;
@@ -1277,11 +1307,7 @@ pub fn run_http_bridge(
             let Some(model) = selected.next().filter(|_| selected.next().is_none()) else {
                 return;
             };
-            let requested = env::var("INKLING2_PRELOAD_CONTEXT")
-                .ok()
-                .and_then(|n| n.parse::<usize>().ok())
-                .filter(|n| (1..=crate::native_prompt::MAX_CONTEXT_IDS).contains(n))
-                .unwrap_or(4096);
+            let requested = configured_resident_context();
             let limit = crate::native_prompt::load_manifest(model)
                 .as_ref()
                 .map_or(4096, crate::native_prompt::manifest_limit);
