@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$QualificationDir,
     [Parameter(Mandatory)][string]$EngineRepo,
     [string]$ModelPath,
+    [string]$ResidentModelsDir,
     [ValidateRange(1024,65535)][int]$Port = 18081,
     [ValidateRange(0,65535)][int]$RustXngPort = 29483,
     [switch]$Resident,
@@ -91,6 +92,14 @@ if ($Stage -eq 'Install') {
         (Get-FileHash -LiteralPath $tokenizer).Hash -ne $receipt.tokenizer_sha256) {
         throw 'The model and tokenizer changed after qualification.'
     }
+    $modelsDir = $source.DirectoryName
+    if ($ResidentModelsDir) {
+        if (!$Resident) { throw 'ResidentModelsDir requires a resident installation.' }
+        $modelsDir = (Get-Item -LiteralPath $ResidentModelsDir -ErrorAction Stop).FullName
+        if (!(Test-Path -LiteralPath (Join-Path $modelsDir "$PreloadModel.strata") -PathType Leaf)) {
+            throw 'The selected resident model was not found in ResidentModelsDir.'
+        }
+    }
     $stageDir = (New-Item -ItemType Directory -Path (Join-Path $qualification ('install-' + (New-Guid).ToString('N')))).FullName
     Expand-Archive -LiteralPath $consoleZip -DestinationPath (Join-Path $stageDir 'console')
     Expand-Archive -LiteralPath $engineZip -DestinationPath (Join-Path $stageDir 'engine')
@@ -130,7 +139,7 @@ if ($Stage -eq 'Install') {
         if (Test-Path -LiteralPath $old -PathType Leaf) { Copy-Item -LiteralPath $old -Destination $backup }
     }
     $launch = @{
-        Port = $Port; ShellPath = $shell; EnginePath = $engine; ModelsDir = $source.DirectoryName
+        Port = $Port; ShellPath = $shell; EnginePath = $engine; ModelsDir = $modelsDir
         PreviewDir = Join-Path $osRepo 'docs'; RustXngPort = $RustXngPort
         Resident = $Resident; PreloadModel = $PreloadModel; SkipUsbCache = $SkipUsbCache
     }
@@ -165,7 +174,7 @@ if ($Stage -eq 'Install') {
     $pwsh = (Get-Command pwsh.exe).Source
     $shortcut.TargetPath = Join-Path ([Environment]::SystemDirectory) 'conhost.exe'
     $launcher = (Resolve-Path (Join-Path $installation '../scripts/start-windows-console.ps1')).Path
-    $shortcut.Arguments = '--headless "' + $pwsh + '" -NoProfile -WindowStyle Hidden -File "' + $launcher + '" -Open -Port ' + $Port + ' -ModelsDir "' + $source.DirectoryName + '"'
+    $shortcut.Arguments = '--headless "' + $pwsh + '" -NoProfile -WindowStyle Hidden -File "' + $launcher + '" -Open -Port ' + $Port + ' -ModelsDir "' + $modelsDir + '"'
     if ($Resident) { $shortcut.Arguments += ' -Resident -PreloadModel "' + $PreloadModel + '"' }
     if ($SkipUsbCache) { $shortcut.Arguments += ' -SkipUsbCache' }
     $shortcut.WorkingDirectory = Split-Path $installation

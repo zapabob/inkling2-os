@@ -1,5 +1,7 @@
-# Inkling2 Desktop 1.5.0 for Windows
+# Inkling2 Desktop 1.5.1 for Windows
 
-CHiPS loads routed experts on first use. On the measured Windows desktop, the RTX 5060 Ti runs the transformer and the RTX 3080 holds the 883.4 MiB BF16 output projection. With 131,072 context capacity, the desktop reached ready in 22.42 s (previously 93.71 s) and returned the first correct answer in 82.25 s (previously 121.11 s). Each build started with a fresh worker and received the same 29-token prompt. A repeat on the new resident worker took 22.96 s. [Comparison and controls](https://github.com/zapabob/inkling2-os/blob/v1.5.0/README.md#chips-on-windows-with-two-gpus)
+The resident CHiPS worker can reuse a matching prompt prefix. On the measured RTX 5060 Ti and RTX 3080, three repeats of the same 29-token question had a median response time of 3.13 s, compared with 47.80 s on 1.5.0. Each returned `4` in one generated token. A changed arithmetic question returned `8` in 47.86 s. [Measurement conditions and samples](https://github.com/zapabob/inkling2-os/blob/v1.5.1/README.md#repeating-a-question-on-the-windows-desktop)
 
-Pair the console with the [1.5.0 CUDA engine and runtime DLLs](https://github.com/zapabob/inkling2-cuda-engine/releases/tag/v1.5.0). Check each ZIP against its release checksum. Extract the engine into the desktop’s `bin` directory, then start the desktop with your local model directory. [Windows installation](https://github.com/zapabob/inkling2-os/blob/v1.5.0/README.md#windows-console)
+GPU polling, desktop startup and inference workers run without opening helper consoles. The installed desktop completed ten GPU status updates with zero visible helper consoles.
+
+Install the matching [CUDA engine 1.5.1](https://github.com/zapabob/inkling2-cuda-engine/releases/tag/v1.5.1) and verify both archive checksums. [Windows installation](https://github.com/zapabob/inkling2-os/blob/v1.5.1/README.md#windows-console)

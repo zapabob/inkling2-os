@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1 for Windows
+
+CHiPS can reuse the previous prompt prefix in a resident desktop session. The median of three matching short requests fell from 47.80 s to 3.13 s on an RTX 5060 Ti and RTX 3080. Windows launches background GPU probes and inference workers without opening helper consoles. Pair with CUDA engine 1.5.1.
+
 ## 1.5.0 for Windows
 
 Pair with CUDA engine 1.5.0 for first-use CHiPS expert loading and optional RTX 3080 vocabulary projection. The installed 131K desktop reached ready in 22.42 s and returned the first correct answer in 82.25 s on the measured two-GPU host.

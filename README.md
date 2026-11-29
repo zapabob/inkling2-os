@@ -1,10 +1,25 @@
-# Inkling2 Desktop 1.5.0
+# Inkling2 Desktop 1.5.1
 
 Inkling2 Desktop runs a resident SC117 model on your Windows GPU. Open chat, documents, web search and applications from the desktop, or connect Hermes and Strata to the same model. NEON adds console APIs for system inspection, explicit memory, camera status and queued speech.
 
-[Windows console ZIP and checksums](https://github.com/zapabob/inkling2-os/releases/tag/v1.5.0) · [Matching CUDA engine and runtime DLLs](https://github.com/zapabob/inkling2-cuda-engine/releases/tag/v1.5.0) · [Linux diagnostic releases](https://github.com/zapabob/inkling2-os/releases?q=linux)
+[Windows console ZIP and checksums](https://github.com/zapabob/inkling2-os/releases/tag/v1.5.1) · [Matching CUDA engine and runtime DLLs](https://github.com/zapabob/inkling2-cuda-engine/releases/tag/v1.5.1) · [Linux diagnostic releases](https://github.com/zapabob/inkling2-os/releases?q=linux)
 
 ![Windows desktop with the model and context selectors](docs/media/inkling2-desktop-131k.png)
+
+## Repeating a question on the Windows desktop
+
+With CHiPS already loaded at a context capacity of 131,072, the median time to answer the same question fell from **47.80 s to 3.13 s** on the measured PC. The RTX 5060 Ti ran the transformer and the RTX 3080 handled the BF16 output projection. Each build used one resident worker for its three repeats.
+
+| Time from sending the request to receiving the answer | Repeat 1 | Repeat 2 | Repeat 3 | Median |
+| --- | ---: | ---: | ---: | ---: |
+| 1.5.0 | 48.75 s | 47.80 s | 47.61 s | 47.80 s |
+| Resident prefix update in 1.5.1 | 3.13 s | 3.19 s | 3.09 s | 3.13 s |
+
+Both runs used the same 29-token arithmetic prompt, temperature zero, an eight-token output limit and identical expert placement. Every repeat returned `4` in one generated token and stopped normally. The update reused 28 input tokens. Changing the question to `3 + 5` returned `8` and took 47.79 s on the old build and 47.86 s on the updated build. The repeat measurement covers a short matching prompt on this PC. [Engine timings and cache conditions](https://github.com/zapabob/inkling2-cuda-engine/blob/v1.5.1/README.md#resident-chips-prompt-processing)
+
+The Windows launcher, GPU status checks and inference workers now run without a separate console window. Ten GPU status refreshes on the installed desktop produced zero visible helper consoles.
+
+For a resident model on a dedicated NVMe, point both the console and the desktop launcher at the directory containing that model. For example, pass `-ModelsDir C:\Inkling2-Models\Kujira\Inkling-2-Mini-Strata-CHiPS-Abliterated -PreloadModel Inkling-2-Mini-SQv2-20-CHiPS` and enable `-Resident` on the console. Register each model ID from a single directory. The Windows paired installer accepts the same directory through `-ResidentModelsDir` while it checks the SQ-10 qualification file separately. To verify which copy the running worker opened, use the PID from `/v1/engine/status` and inspect its Windows command line.
 
 ## CHiPS on Windows with two GPUs
 
@@ -51,7 +66,7 @@ Use an RTX 5060 Ti 16 GB or a compatible Blackwell `sm_120a` system with a CUDA 
 ./scripts/start-windows-desktop.ps1 -ModelsDir 'C:/Models/SC117'
 ```
 
-Both commands should print `1.5.0`. To create the Start menu and sign-in shortcuts, run the same desktop command with `-RegisterAtLogon`. Add `-SkipUsbCache` to keep a removable drive available for other work. An existing qualified installation can be upgraded in place using the install stage below.
+Both commands should print `1.5.1`. To create the Start menu and sign-in shortcuts, run the same desktop command with `-RegisterAtLogon`. Add `-SkipUsbCache` to keep a removable drive available for other work. An existing qualified installation can be upgraded in place using the install stage below.
 
 ## Chat, files and web
 
@@ -65,7 +80,7 @@ Choose a custom Chat Completions provider with base URL `http://127.0.0.1:18083/
 
 The model list advertises context and output limits. Each tool turn can select one declared function. Hermes validates and executes it under its own permissions and sends the result back with its call ID. During longer input processing the streaming endpoint sends keepalives, then delivers the completed response as buffered events.
 
-The desktop preloads SQ-15 by default. One model stays resident, with sequence state reset between requests. The SQ-15 desktop profile caps expert placement at 6,144 MiB VRAM and 2,048 MiB pinned RAM and uses the Windows file cache for remaining expert reads. Actual allocations depend on available memory. Classic SQ-10 and SQ-20 retain the 2,048/512 MiB desktop caps. The launcher discovers installed Strata weights and can also use `-AdditionalModelsDirs`. The [engine README](https://github.com/zapabob/inkling2-cuda-engine/blob/v1.5.0/README.md) lists cache controls.
+The desktop preloads SQ-15 by default. One model stays resident. A local CHiPS worker can reuse a matching input prefix for the next request. Other model paths start each request with fresh sequence state. The SQ-15 desktop profile caps expert placement at 6,144 MiB VRAM and 2,048 MiB pinned RAM and uses the Windows file cache for remaining expert reads. Actual allocations depend on available memory. Classic SQ-10 and SQ-20 retain the 2,048/512 MiB desktop caps. The launcher discovers installed Strata weights and can also use `-AdditionalModelsDirs`. The [engine README](https://github.com/zapabob/inkling2-cuda-engine/blob/v1.5.1/README.md) lists cache controls.
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:18083/health
@@ -86,7 +101,7 @@ $pair = @{ QualificationDir = $qualification; EngineRepo = $engine; Port = 18083
 
 Qualification tests CUDA, the tokenizer, one-shot generation and 131,072-context resident generation on all three weights. The receipt binds the sources, binaries and archives by SHA-256. Installation keeps rollback copies and preserves the original directory and desktop shortcuts. Verify the versions, installed chat reply and resident state.
 
-Push the qualified revisions to both main branches and dispatch the OS `release.yml` workflow on main. After OS validation, OS staging and engine CI pass on those revisions, publish with `./scripts/promote-native-pair.ps1 @pair -Stage Publish -Tag v1.5.0`. Each repository publishes checksums for its own assets.
+Push the qualified revisions to both main branches and dispatch the OS `release.yml` workflow on main. After OS validation, OS staging and engine CI pass on those revisions, publish with `./scripts/promote-native-pair.ps1 @pair -Stage Publish -Tag v1.5.1`. Each repository publishes checksums for its own assets.
 
 ## Linux diagnostic ISO
 
