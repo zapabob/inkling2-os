@@ -1,6 +1,6 @@
 # Conversation sharing between the browser console and Strata
 
-Status: implemented on the 1.5.2 console/bridge. The CUDA engine installed on this PC is separately released as 1.5.3; `GET /health` reports the bridge version, not the engine version. Scope: one Windows PC, loopback bridge only.
+Status: implemented in 1.5.3. The console and CUDA engine share the release version; `GET /health` reports the bridge version and `inkling2-engine.exe --version` reports the engine version. Scope: one Windows PC, loopback bridge only.
 
 ## Research findings (checked 2026-11-30)
 

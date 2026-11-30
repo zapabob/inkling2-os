@@ -1,6 +1,6 @@
 # Inkling2 Desktop — release notes
 
-## Unreleased — conversation sharing
+## 1.5.3 — conversation sharing
 
 The bridge now records chat turns in a bounded local history shared by the browser console and Strata. A thread started in either client can be opened in the other. The console adds a thread picker, ID field, Open and Delete controls, and an opt-in `Memory45 に保存` checkbox. Chat text is still never written to Memory45 without that explicit choice. The design, endpoints and limits are documented in `docs/CONVERSATION_SHARING.md`.
 

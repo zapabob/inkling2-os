@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — conversation sharing
+## 1.5.3 — conversation sharing
 
 The bridge keeps one bounded local history for the browser console and Strata. Chat turns are stored under a thread key derived from the model and the first user message, or from an explicit `conversation_id` when a client sends one. The console can list, open and delete threads. An opt-in checkbox writes the latest user text to Memory45 only after a successful reply. See `docs/CONVERSATION_SHARING.md`.
 
