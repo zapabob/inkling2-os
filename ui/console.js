@@ -243,15 +243,85 @@
 
     let turns = [];
     let conversationModel = '';
+    let conversationId = '';
     function newChat() {
       turns = [];
       conversationModel = $('model-select').value;
+      conversationId = '';
+      $('conv-id').value = '';
+      $('conv-select').value = '';
       $('chat-scroll').querySelectorAll('.msg').forEach(node => node.remove());
       $('chat-empty').style.removeProperty('display');
       $('chat-status').textContent = '';
     }
     $('btn-new-chat').addEventListener('click', newChat);
     $('model-select').addEventListener('change', newChat);
+
+    // The bridge persists every Chat Completions turn, including requests from
+    // Strata. Opening an id here therefore resumes a conversation from either client.
+    async function refreshConversations() {
+      const r = await api('/v1/conversations');
+      if (!r.ok || !Array.isArray(r.data.conversations)) return;
+      const sel = $('conv-select');
+      const keep = sel.value || conversationId;
+      sel.replaceChildren();
+      const fresh = document.createElement('option');
+      fresh.value = '';
+      fresh.textContent = '新しい会話';
+      sel.appendChild(fresh);
+      for (const c of r.data.conversations) {
+        const opt = document.createElement('option');
+        opt.value = c.id;
+        opt.textContent = `${c.model || 'model'} · ${c.messages} turns`;
+        sel.appendChild(opt);
+      }
+      sel.value = keep || '';
+    }
+
+    function renderStoredTurns(messages) {
+      $('chat-scroll').querySelectorAll('.msg').forEach(node => node.remove());
+      turns = [];
+      for (const m of messages || []) {
+        if (m.role !== 'user' && m.role !== 'assistant') continue;
+        appendMessage(m.role, m.content, null, null);
+        turns.push({ role: m.role, content: m.content });
+      }
+      $('chat-empty').style.display = 'none';
+    }
+
+    async function openConversation(explicitId) {
+      const target = (explicitId || $('conv-id').value || $('conv-select').value).trim();
+      if (!target) return;
+      const r = await api('/v1/conversations/' + encodeURIComponent(target));
+      if (!r.ok) {
+        $('chat-status').textContent = '会話を読み込めませんでした。';
+        return;
+      }
+      conversationId = target;
+      $('conv-id').value = target;
+      $('conv-select').value = target;
+      renderStoredTurns(r.data.messages);
+      if (r.data.model && Array.from($('model-select').options).some(o => o.value === r.data.model)) {
+        $('model-select').value = r.data.model;
+        conversationModel = r.data.model;
+      }
+      $('chat-status').textContent = `会話 ${target} を開きました`;
+    }
+
+    $('btn-conv-open').addEventListener('click', () => openConversation());
+    $('conv-select').addEventListener('change', () => openConversation($('conv-select').value));
+    $('btn-conv-delete').addEventListener('click', async () => {
+      const id = ($('conv-id').value || $('conv-select').value).trim();
+      if (!id) return;
+      const r = await api('/v1/conversations/' + encodeURIComponent(id), { method: 'DELETE' });
+      if (!r.ok) {
+        $('chat-status').textContent = '会話を削除できませんでした。';
+        return;
+      }
+      if (conversationId === id) newChat();
+      await refreshConversations();
+      $('chat-status').textContent = `会話 ${id} を削除しました`;
+    });
 
     async function sendChat(textOverride) {
       const input = $('chat-input');
@@ -286,6 +356,8 @@
           body: JSON.stringify({
             model: $('model-select').value,
             messages,
+            ...(conversationId && !usingUpstream ? {conversation_id: conversationId} : {}),
+            ...(!usingUpstream ? {remember: $('opt-remember').checked} : {}),
             ...(!usingUpstream ? {desktop_keepalive: true} : {}),
             ...(!usingUpstream && $('opt-context').value !== 'auto'
               ? {context_length: Number($('opt-context').value)} : {}),
@@ -297,6 +369,11 @@
         if (res.ok && res.data.choices && res.data.choices[0]) {
           const msg = res.data.choices[0].message || {};
           if (typeof msg.content === 'string') turns = [...messages, {role: 'assistant', content: msg.content}];
+          if (res.data.conversation_id) {
+            conversationId = res.data.conversation_id;
+            $('conv-id').value = conversationId;
+            refreshConversations();
+          }
           const usage = res.data.usage;
           const meta = usage
             ? `${dt}s · prompt ${usage.prompt_tokens || 0} / comp ${usage.completion_tokens || 0} tok`
@@ -602,5 +679,6 @@
     refreshGpu();
     refreshModels();
     loadFsDir('');
+    refreshConversations();
     setInterval(refreshGpu, 5000);
     setInterval(refreshHealthAndState, 10000);

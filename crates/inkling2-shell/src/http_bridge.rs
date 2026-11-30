@@ -20,6 +20,8 @@ use std::time::Duration;
 use cap_std::{ambient_authority, fs::Dir};
 use serde_json::{Value, json};
 
+use crate::conversation_store::{ConversationStore, fingerprint_from_values};
+
 use inkling2_companion::dynamic_lora::{DynamicLoraAdapter, LoraConfig};
 use inkling2_companion::memory45::Memory45Store;
 use inkling2_companion::voice_call::{VoicePersona, speak_text};
@@ -144,6 +146,7 @@ pub struct BridgeContext {
     pub models_dir: PathBuf,
     pub state_dir: PathBuf,
     pub memory: Mutex<Memory45Store>,
+    pub conversations: Mutex<ConversationStore>,
     pub lora: Mutex<DynamicLoraAdapter>,
     pub voice: VoicePersona,
     voice_slot: Mutex<()>,
@@ -219,6 +222,66 @@ fn completion_json(model: &str, reply: native_inference::NativeReply) -> Value {
         "usage":{"prompt_tokens":reply.prompt_tokens,"completion_tokens":reply.completion_tokens,
                  "total_tokens":reply.prompt_tokens + reply.completion_tokens}
     })
+}
+
+fn conversation_path(ctx: &BridgeContext) -> PathBuf {
+    ctx.state_dir.join("conversations.json")
+}
+
+/// Record the incoming turn and/or the completed reply in one locked write.
+/// Failures are logged but do not change inference: history is a convenience,
+/// not a precondition for answering.
+fn persist_conversation(
+    ctx: &BridgeContext,
+    id: &str,
+    model: &str,
+    messages: Option<&[Value]>,
+    reply: Option<&str>,
+) {
+    let Ok(mut store) = ctx.conversations.lock() else {
+        eprintln!("[Inkling2-Bridge] conversation lock poisoned");
+        return;
+    };
+    let mut changed = false;
+    if let Some(turns) = messages
+        && store.upsert(id, model, turns).is_ok()
+    {
+        changed = true;
+    }
+    if let Some(text) = reply
+        && store.append_reply(id, text).is_ok()
+    {
+        changed = true;
+    }
+    if changed && let Err(e) = store.save_atomic(&conversation_path(ctx)) {
+        eprintln!("[Inkling2-Bridge] conversation history was not saved: {e}");
+    }
+}
+
+/// Opt-in only: an explicit `remember: true` is required before chat text is
+/// copied into Memory45, matching the existing consent model.
+fn remember_user_turn(ctx: &BridgeContext, messages: &[Value]) {
+    let Some(text) = messages.iter().rev().find_map(|m| {
+        (m.get("role").and_then(Value::as_str) == Some("user"))
+            .then(|| m.get("content").and_then(Value::as_str))
+            .flatten()
+    }) else {
+        return;
+    };
+    if text.trim().is_empty() {
+        return;
+    }
+    let Ok(mut slot) = ctx.memory.lock() else {
+        eprintln!("[Inkling2-Bridge] memory lock poisoned");
+        return;
+    };
+    let mut next = slot.clone();
+    let _ = next.insert(text.to_owned(), 0.7);
+    if let Err(e) = next.save_atomic(&ctx.state_dir.join("memory45.ikm")) {
+        eprintln!("[Inkling2-Bridge] memory was not saved after remembered turn: {e}");
+        return;
+    }
+    *slot = next;
 }
 
 // Close-delimited JSON accepts leading whitespace. A heartbeat keeps desktop fetch
@@ -515,10 +578,11 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
             "/" | "/index.html" | "/console.js" | "/theme.js" | "/health" | "/favicon.ico"
         )
     );
+    let conversation_route = path == "/v1/conversations" || path.starts_with("/v1/conversations/");
     let inference = matches!(
         (method, path),
         ("GET", "/v1/models") | ("POST", "/v1/chat/completions")
-    );
+    ) || (conversation_route && matches!(method, "GET" | "POST" | "DELETE"));
     if !(public || console_auth || inference && inference_auth) {
         send_error(
             &mut stream,
@@ -635,6 +699,107 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
             }
             let json = format!(r#"{{"object":"list","data":[{}]}}"#, items.join(","));
             send_json(&mut stream, "200 OK", &json);
+        }
+        ("GET", "/v1/conversations") => {
+            if let Ok(store) = ctx.conversations.lock() {
+                send_json(
+                    &mut stream,
+                    "200 OK",
+                    &json!({"conversations": store.list()}).to_string(),
+                );
+            } else {
+                send_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    r#"{"error":"conversation lock poisoned"}"#,
+                );
+            }
+        }
+        ("POST", "/v1/conversations") => {
+            let model = extract_json_str(&body, "model").unwrap_or_default();
+            let turns: &[Value] = body
+                .get("messages")
+                .and_then(Value::as_array)
+                .map_or(&[], Vec::as_slice);
+            let id = extract_json_str(&body, "conversation_id")
+                .unwrap_or_else(|| fingerprint_from_values(&model, turns));
+            let Ok(mut store) = ctx.conversations.lock() else {
+                send_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    r#"{"error":"conversation lock poisoned"}"#,
+                );
+                return;
+            };
+            if let Err(e) = store.upsert(&id, &model, turns) {
+                send_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &format!(r#"{{"error":"{}"}}"#, json_escape(&e)),
+                );
+                return;
+            }
+            if let Err(e) = store.save_atomic(&conversation_path(ctx)) {
+                send_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    &format!(r#"{{"error":"{}"}}"#, json_escape(&e)),
+                );
+                return;
+            }
+            let view = store.get(&id).unwrap_or_else(|| json!({}));
+            send_json(
+                &mut stream,
+                "200 OK",
+                &json!({"conversation_id":id, "conversation":view}).to_string(),
+            );
+        }
+        ("GET", path) if path.starts_with("/v1/conversations/") => {
+            let id = &path["/v1/conversations/".len()..];
+            if let Ok(store) = ctx.conversations.lock() {
+                match store.get(id) {
+                    Some(view) => send_json(&mut stream, "200 OK", &view.to_string()),
+                    None => send_json(
+                        &mut stream,
+                        "404 Not Found",
+                        r#"{"error":"conversation not found"}"#,
+                    ),
+                }
+            } else {
+                send_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    r#"{"error":"conversation lock poisoned"}"#,
+                );
+            }
+        }
+        ("DELETE", path) if path.starts_with("/v1/conversations/") => {
+            let id = &path["/v1/conversations/".len()..];
+            let Ok(mut store) = ctx.conversations.lock() else {
+                send_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    r#"{"error":"conversation lock poisoned"}"#,
+                );
+                return;
+            };
+            if !store.remove(id) {
+                send_json(
+                    &mut stream,
+                    "404 Not Found",
+                    r#"{"error":"conversation not found"}"#,
+                );
+                return;
+            }
+            if let Err(e) = store.save_atomic(&conversation_path(ctx)) {
+                send_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    &format!(r#"{{"error":"{}"}}"#, json_escape(&e)),
+                );
+                return;
+            }
+            send_json(&mut stream, "200 OK", &json!({"deleted":true}).to_string());
         }
         ("GET", "/v1/memory/stats") => {
             if let Ok(m) = ctx.memory.lock() {
@@ -1053,6 +1218,21 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
                 send_error(&mut stream, "404 Not Found", "model absent or ambiguous");
                 return;
             };
+            // Strata and the browser both send the complete message array. A
+            // fingerprint keeps their turns under one thread without changing
+            // either client; an explicit id wins when a client supplies one.
+            let messages: &[Value] = body
+                .get("messages")
+                .and_then(Value::as_array)
+                .map_or(&[], Vec::as_slice);
+            let conversation_id = extract_json_str(&body, "conversation_id")
+                .filter(|id| crate::conversation_store::valid_id(id))
+                .unwrap_or_else(|| fingerprint_from_values(model_id, messages));
+            let remember = body
+                .get("remember")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            persist_conversation(ctx, &conversation_id, model_id, Some(messages), None);
             let mut desktop_body = None;
             let result = (|| {
                 let manifest = crate::native_prompt::load_manifest(&model)
@@ -1120,6 +1300,17 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
                 }
                 result
             })();
+            if let Ok(reply) = &result {
+                let text = reply
+                    .message
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                persist_conversation(ctx, &conversation_id, model_id, None, Some(text));
+                if remember {
+                    remember_user_turn(ctx, messages);
+                }
+            }
             if let Some((stop, writer)) = desktop_body {
                 drop(stop);
                 let _ = writer.join();
@@ -1135,7 +1326,11 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
                     return;
                 }
                 let value = match result {
-                    Ok(reply) => completion_json(model_id, reply),
+                    Ok(reply) => {
+                        let mut value = completion_json(model_id, reply);
+                        value["conversation_id"] = json!(conversation_id);
+                        value
+                    }
                     Err((status, message)) => json!({"status":status,"error":message}),
                 };
                 let _ = write!(stream, "{value}");
@@ -1143,11 +1338,11 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
             }
             match result {
                 Ok(reply) if streaming => send_sse_completion(&mut stream, model_id, &reply),
-                Ok(reply) => send_json(
-                    &mut stream,
-                    "200 OK",
-                    &completion_json(model_id, reply).to_string(),
-                ),
+                Ok(reply) => {
+                    let mut value = completion_json(model_id, reply);
+                    value["conversation_id"] = json!(conversation_id);
+                    send_json(&mut stream, "200 OK", &value.to_string())
+                }
                 Err((status, message)) => send_error(&mut stream, status, message),
             }
         }
@@ -1202,6 +1397,16 @@ pub fn run_http_bridge(
         )?
     } else {
         Memory45Store::default()
+    };
+    let conversation_path = state_dir.join("conversations.json");
+    let conversations = match ConversationStore::load(&conversation_path) {
+        Ok(store) => store,
+        Err(e) => {
+            // Do not silently discard history: keep the broken file for repair
+            // and start with an empty store so the bridge still serves chat.
+            eprintln!("[Inkling2-Bridge] conversation history not loaded: {e}; starting empty");
+            ConversationStore::default()
+        }
     };
     let adapter_path = state_dir.join("dynamic_lora.iklora");
     let lora = if adapter_path.try_exists().map_err(|e| e.to_string())? {
@@ -1261,6 +1466,7 @@ pub fn run_http_bridge(
         models_dir,
         state_dir,
         memory: Mutex::new(memory),
+        conversations: Mutex::new(conversations),
         lora: Mutex::new(lora),
         voice: VoicePersona::default(),
         voice_slot: Mutex::new(()),

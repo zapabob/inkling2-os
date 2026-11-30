@@ -1,8 +1,14 @@
 # Inkling2 Desktop 1.5.2
 
-Inkling2 Desktop runs a resident SC117 model on your Windows GPU. Open chat, documents, web search and applications from the desktop, or connect Hermes and Strata to the same model. NEON adds console APIs for system inspection, explicit memory, camera status and queued speech.
+Inkling2 Desktop runs a resident SC117 model on your Windows GPU. Open chat, documents, web search and applications from the desktop, or connect Hermes and Strata to the same model. NEON adds console APIs for system inspection, explicit memory, camera status and queued speech. The local bridge now also keeps one conversation history for the browser console and Strata, with opt-in export of a turn into Memory45.
 
 [Windows console ZIP and checksums](https://github.com/zapabob/inkling2-os/releases/tag/v1.5.2) · [Matching CUDA engine and runtime DLLs](https://github.com/zapabob/inkling2-cuda-engine/releases/tag/v1.5.2) · [Linux diagnostic releases](https://github.com/zapabob/inkling2-os/releases?q=linux)
+
+## One conversation across the browser and Strata
+
+The bridge records each chat turn under a thread ID, so a conversation started in Strata can be opened in the browser console and the other way around. No Strata setting is needed: its normal requests already carry the full history, which the bridge recognises. In the console, use the thread picker above the composer or paste a `conv-...` ID into the ID field and choose **開く**. **新しい会話** starts a fresh thread. The `Memory45 に保存` checkbox writes the latest user text to Memory45 after a successful reply; it is off by default.
+
+The four loopback endpoints are `GET/POST /v1/conversations` and `GET/DELETE /v1/conversations/{id}`. See [conversation sharing](docs/CONVERSATION_SHARING.md) for the request contract, the research behind the design, and the local-only security limits. Memory45 itself remains explicit: chat text is never written there without the opt-in.
 
 ![Windows desktop with the model and context selectors](docs/media/inkling2-desktop-131k.png)
 

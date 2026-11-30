@@ -8,6 +8,7 @@
 //! - Cute girl voice TTS (`voice_call`) + 40x40-patch webcam pipeline (`camera_call`)
 //! - TLS 1.2+ SSRF-guarded internet & Hugging Face Hub client (`net_client`)
 
+mod conversation_store;
 mod hardened_fs;
 mod http_bridge;
 mod http_request;
