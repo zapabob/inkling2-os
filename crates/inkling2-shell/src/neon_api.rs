@@ -283,7 +283,7 @@ pub fn handle_neon_endpoint(
             ))
         }
         ("GET", "/v1/agent/status") => {
-            let Ok(sched) = neon.scheduler.lock() else {
+            let Ok(mut sched) = neon.scheduler.lock() else {
                 return Some((
                     "500 Internal Server Error",
                     r#"{"error":"scheduler lock poisoned"}"#.to_string(),
