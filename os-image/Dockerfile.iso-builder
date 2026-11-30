@@ -114,6 +114,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     grub-common grub-pc-bin grub-efi-amd64-bin xorriso mtools squashfs-tools \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=appliance / /rootfs/
+COPY --chmod=0755 os-image/inkling2-gpu-unlock /rootfs/usr/local/bin/inkling2-gpu-unlock
 COPY os-image/grub/grub.cfg /iso/boot/grub/grub.cfg
 RUN set -eu; mkdir -p /out /iso/casper; \
     ln -sfn /etc/inkling2/resolv.conf /rootfs/etc/resolv.conf; \
@@ -163,6 +164,7 @@ COPY os-image/net/tor.nftables.conf /private-tor.nft
 COPY --chmod=0755 os-image/inkling2-desktop /rootfs/usr/bin/inkling2-desktop
 COPY --chmod=0755 os-image/inkling2-desktop-session /rootfs/usr/lib/inkling2/desktop-session
 COPY os-image/inkling2-desktop.apparmor /rootfs/etc/apparmor.d/inkling2-desktop
+COPY --chmod=0755 os-image/inkling2-gpu-unlock /rootfs/usr/local/bin/inkling2-gpu-unlock
 RUN set -eu; release=$(find /rootfs/lib/modules -mindepth 1 -maxdepth 1 -type d -printf '%f\n'); \
     test -f "/rootfs/lib/modules/$release/updates/inkling2/nvidia.ko"; \
     chgrp -R 61003 /rootfs/opt/inkling2-tor-browser; \

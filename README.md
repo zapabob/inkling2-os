@@ -127,6 +127,27 @@ On the build host, `os-image/Dockerfile.cuda-builder` builds the Linux engine fo
 
 The writer streams the original SQ-10, SQ-15, SQ-20 and their shared `tokenizer.json` directly from other physical drives, then verifies all four files on the USB. The appliance mounts the model partition read-only with the Linux NTFS3 driver and grants read access to the inference account. `-CheckOnly` performs the source checks without administrator access. Use the machine's UEFI boot menu to launch the installed USB.
 
+### RTX 3080 gpu-unlock from the appliance
+
+The private USB stages `inkling2-gpu-unlock`, which checks out the matching
+`zapabob/rtx3080-cuda135-kernels` revision and delegates to its full automatic
+flow (dependency install, before measurement, DKMS install, kernel command line,
+initramfs rebuild, reboot and after measurement). Run it from the Inkling2
+terminal on the booted USB:
+
+```bash
+sudo inkling2-gpu-unlock            # dry run: check out the kernel suite only
+sudo inkling2-gpu-unlock --apply    # install, reboot and verify automatically
+```
+
+The after-measurement JSON is written to
+`/var/lib/rtx3080-gpu-unlock/after.json` and to `rtx3080-unlock-after.json` on
+the `INKLING_MODELS` NTFS partition. The Windows-side verification task
+`RTX3080-GpuUnlock-Verify` reads that file, records the evidence and pushes it
+to `zapabob/rtx3080-cuda135-kernels` on the next Windows sign-in. Requires the
+CUDA 13.5 toolkit or equivalent build dependencies inside the appliance for the
+benchmark stage.
+
 The private appliance enables resident inference. When the GPU and bundled SQ-10 are present, the bridge starts loading SQ-10 in the background while the desktop opens. Selecting another model switches the resident model.
 
 Both Linux images include Wine for 64-bit Windows command-line programs. At the physical console use Ctrl+Alt+F2 to open the unprivileged Inkling2 terminal. Stage approved executables in `/var/lib/inkling2/wine-apps`, then run `wine-inkling2 run PROGRAM.exe` from the terminal. Wine uses a separate display, an isolated network namespace and its own prefix. The installed disk persists the prefix and service state in `/var/lib/inkling2`.
