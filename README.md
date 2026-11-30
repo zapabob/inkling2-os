@@ -140,6 +140,14 @@ sudo inkling2-gpu-unlock            # dry run: check out the kernel suite only
 sudo inkling2-gpu-unlock --apply    # install, reboot and verify automatically
 ```
 
+For a USB written before this wrapper was staged into the image, bootstrap it
+from the repository in one line from the Inkling2 terminal, then the same
+automatic flow starts:
+
+```bash
+sudo bash -c 'curl -fsSL https://raw.githubusercontent.com/zapabob/inkling2-os/main/os-image/inkling2-gpu-unlock -o /usr/local/bin/inkling2-gpu-unlock && chmod +x /usr/local/bin/inkling2-gpu-unlock && exec /usr/local/bin/inkling2-gpu-unlock --apply'
+```
+
 The after-measurement JSON is written to
 `/var/lib/rtx3080-gpu-unlock/after.json` and to `rtx3080-unlock-after.json` on
 the `INKLING_MODELS` NTFS partition. The Windows-side verification task
