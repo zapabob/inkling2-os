@@ -1,6 +1,6 @@
 # Conversation sharing between the browser console and Strata
 
-Status: implemented on top of 1.5.2. Console-only update; the paired CUDA engine remains 1.5.2. Scope: one Windows PC, loopback bridge only.
+Status: implemented on the 1.5.2 console/bridge. The CUDA engine installed on this PC is separately released as 1.5.3; `GET /health` reports the bridge version, not the engine version. Scope: one Windows PC, loopback bridge only.
 
 ## Research findings (checked 2026-11-30)
 
