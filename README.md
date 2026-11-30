@@ -1,8 +1,21 @@
-# Inkling2 Desktop 1.5.3
+# Inkling2 Desktop 1.5.4
 
 Inkling2 Desktop runs a resident SC117 model on your Windows GPU. Open chat, documents, web search and applications from the desktop, or connect Hermes and Strata to the same model. NEON adds console APIs for system inspection, explicit memory, camera status and queued speech. The local bridge now also keeps one conversation history for the browser console and Strata, with opt-in export of a turn into Memory45.
 
-[Windows console ZIP and checksums](https://github.com/zapabob/inkling2-os/releases/tag/v1.5.3) · [CUDA engine and runtime DLLs](https://github.com/zapabob/inkling2-cuda-engine/releases/tag/v1.5.3) · [Conversation-sharing console update](https://github.com/zapabob/inkling2-os/releases/tag/v1.5.2-conversations) · [Linux diagnostic releases](https://github.com/zapabob/inkling2-os/releases?q=linux)
+[Windows console ZIP and checksums](https://github.com/zapabob/inkling2-os/releases/tag/v1.5.4) · [CUDA engine and runtime DLLs](https://github.com/zapabob/inkling2-cuda-engine/releases/tag/v1.5.4) · [Conversation-sharing console update](https://github.com/zapabob/inkling2-os/releases/tag/v1.5.2-conversations) · [Linux diagnostic releases](https://github.com/zapabob/inkling2-os/releases?q=linux)
+
+## Performance in 1.5.4
+
+The task scheduler now uses the task map itself as the deduplication set instead of a second hash
+set, and caches its sorted order between reads. Its three new unit tests cover deduplication after
+cancellation, ordering after mutation and global stop/resume; the whole workspace test suite passes.
+Microbenchmark timing on the build PC was inconclusive under background load, so no speedup is
+claimed for the scheduler from timing alone.
+
+The paired CUDA engine widens its sm_86 shared-memory padding. On an RTX 3080 companion with
+M=N=1024, K=2048, the promoted FP16 Tensor Core GEMM rose from 73,662 to 109,056 GFLOP/s (+48%)
+with identical maximum absolute error (0.013450). All CUDA 13.5 sm_120a tests and the Ampere GEMM
+accuracy test pass. [Engine notes](https://github.com/zapabob/inkling2-cuda-engine/blob/v1.5.4/README.md#performance-in-154)
 
 ## One conversation across the browser and Strata
 
@@ -72,7 +85,7 @@ Use an RTX 5060 Ti 16 GB or a compatible Blackwell `sm_120a` system with a CUDA 
 ./scripts/start-windows-desktop.ps1 -ModelsDir 'C:/Models/SC117'
 ```
 
-Both binaries should report `1.5.3`. To install the desktop and Start menu shortcuts and register the local Strata bridge at sign-in, run the desktop launcher with `-RegisterAtLogon`. The sign-in shortcut opens a headless loopback bridge with zero model workers. Open **Inkling2 Desktop** or send an inference request from Strata to use the model. The bridge has one resident worker after the first model request and reuses it for compatible requests.
+Both binaries should report `1.5.4`. To install the desktop and Start menu shortcuts and register the local Strata bridge at sign-in, run the desktop launcher with `-RegisterAtLogon`. The sign-in shortcut opens a headless loopback bridge with zero model workers. Open **Inkling2 Desktop** or send an inference request from Strata to use the model. The bridge has one resident worker after the first model request and reuses it for compatible requests.
 
 For a CHiPS installation, pass the directory on C: with `-ModelsDir` and set `-PreloadModel Inkling-2-Mini-SQv2-20-CHiPS` for the desktop shortcut. That setting applies when the desktop starts a new local bridge. A desktop connected to an already-running sign-in bridge sends its first request to the idle bridge. The sign-in shortcut always starts idle.
 
@@ -115,7 +128,7 @@ $pair = @{ QualificationDir = $qualification; EngineRepo = $engine; Port = 18083
 
 Qualification tests CUDA, the tokenizer, one-shot generation and 131,072-context resident generation on all three weights. The receipt binds the sources, binaries and archives by SHA-256. Installation keeps rollback copies and preserves the original directory and desktop shortcuts. Verify the versions, installed chat reply and resident state.
 
-Push the qualified revisions to both main branches and dispatch the OS `release.yml` workflow on main. After OS validation, OS staging and engine CI pass on those revisions, publish with `./scripts/promote-native-pair.ps1 @pair -Stage Publish -Tag v1.5.3`. Each repository publishes checksums for its own assets.
+Push the qualified revisions to both main branches and dispatch the OS `release.yml` workflow on main. After OS validation, OS staging and engine CI pass on those revisions, publish with `./scripts/promote-native-pair.ps1 @pair -Stage Publish -Tag v1.5.4`. Each repository publishes checksums for its own assets.
 
 ## Linux diagnostic ISO
 

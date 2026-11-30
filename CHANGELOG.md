@@ -1,3 +1,8 @@
+## 1.5.4 - scheduler and paired engine performance
+
+- Remove the redundant scheduler dedupe set and cache sorted task order.
+- Pair with CUDA engine 1.5.4, whose sm_86 GEMM padding raises measured throughput by 48%.
+
 # Changelog
 
 ## 1.5.3 — conversation sharing

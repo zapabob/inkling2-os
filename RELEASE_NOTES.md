@@ -1,3 +1,7 @@
+## 1.5.4 - scheduler and paired engine performance
+
+This release pairs console 1.5.4 with CUDA engine 1.5.4. The scheduler removes a redundant hash set and caches sorted order; the engine widens sm_86 GEMM shared-memory padding for a measured 48% throughput gain with unchanged numerics. All workspace tests and the CUDA test suite pass.
+
 # Inkling2 Desktop — release notes
 
 ## 1.5.3 — conversation sharing
