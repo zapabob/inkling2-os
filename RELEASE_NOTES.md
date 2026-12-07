@@ -1,3 +1,7 @@
+## 1.5.5 - native reasoning and VRAM release
+
+This release merges the 1.5.4 scheduler and engine work with the native reasoning and GPU-release fixes. `reasoning_effort` accepts `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`; thinking content is returned separately from the answer. `POST /v1/engine/unload` is idempotent, `bench-tc` releases resident VRAM first, and an idle watchdog unloads after 300 seconds by default (`INKLING2_IDLE_UNLOAD_SECS=0` disables it). A Windows Job Object with `KILL_ON_JOB_CLOSE` prevents orphaned engine processes after a bridge crash. The workspace test suite and the release build pass.
+
 ## 1.5.4 - scheduler and paired engine performance
 
 This release pairs console 1.5.4 with CUDA engine 1.5.4. The scheduler removes a redundant hash set and caches sorted order; the engine widens sm_86 GEMM shared-memory padding for a measured 48% throughput gain with unchanged numerics. All workspace tests and the CUDA test suite pass.

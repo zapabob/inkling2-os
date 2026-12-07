@@ -1,8 +1,14 @@
-# Inkling2 Desktop 1.5.4
+# Inkling2 Desktop 1.5.5
 
 Inkling2 Desktop runs a resident SC117 model on your Windows GPU. Open chat, documents, web search and applications from the desktop, or connect Hermes and Strata to the same model. NEON adds console APIs for system inspection, explicit memory, camera status and queued speech. The local bridge now also keeps one conversation history for the browser console and Strata, with opt-in export of a turn into Memory45.
 
-[Windows console ZIP and checksums](https://github.com/zapabob/inkling2-os/releases/tag/v1.5.4) · [CUDA engine and runtime DLLs](https://github.com/zapabob/inkling2-cuda-engine/releases/tag/v1.5.4) · [Conversation-sharing console update](https://github.com/zapabob/inkling2-os/releases/tag/v1.5.2-conversations) · [Linux diagnostic releases](https://github.com/zapabob/inkling2-os/releases?q=linux)
+[Windows console ZIP and checksums](https://github.com/zapabob/inkling2-os/releases/tag/v1.5.5) · [CUDA engine and runtime DLLs](https://github.com/zapabob/inkling2-cuda-engine/releases/tag/v1.5.4) · [Conversation-sharing console update](https://github.com/zapabob/inkling2-os/releases/tag/v1.5.2-conversations) · [Linux diagnostic releases](https://github.com/zapabob/inkling2-os/releases?q=linux)
+
+## What changed in 1.5.5
+
+This release merges the 1.5.4 line with the native reasoning and GPU-release fixes. A native SC117 request may now set `reasoning_effort` to `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Thinking tokens are returned as `reasoning_content` and the visible reply as `content`, so a completed thinking block no longer stops generation before the answer. The console displays the thinking block immediately and offers `high` in the reasoning selector.
+
+`POST /v1/engine/unload` is idempotent and works outside resident mode. Starting `bench-tc` first clears the resident worker and waits up to two seconds for WDDM to reclaim VRAM. An idle watchdog releases the resident model after 300 seconds by default; set `INKLING2_IDLE_UNLOAD_SECS=0` to disable it. On Windows the shell places its engine child in a Job Object with `KILL_ON_JOB_CLOSE` and asks it to `quit` before forced termination, so an abruptly closed bridge no longer leaves several gigabytes of VRAM orphaned. The paired CUDA engine now builds both `sm_120a` and `sm_86`, with a software NVFP4 path on the RTX 3080.
 
 ## Performance in 1.5.4
 
@@ -85,7 +91,7 @@ Use an RTX 5060 Ti 16 GB or a compatible Blackwell `sm_120a` system with a CUDA 
 ./scripts/start-windows-desktop.ps1 -ModelsDir 'C:/Models/SC117'
 ```
 
-Both binaries should report `1.5.4`. To install the desktop and Start menu shortcuts and register the local Strata bridge at sign-in, run the desktop launcher with `-RegisterAtLogon`. The sign-in shortcut opens a headless loopback bridge with zero model workers. Open **Inkling2 Desktop** or send an inference request from Strata to use the model. The bridge has one resident worker after the first model request and reuses it for compatible requests.
+Both binaries should report `1.5.5`. To install the desktop and Start menu shortcuts and register the local Strata bridge at sign-in, run the desktop launcher with `-RegisterAtLogon`. The sign-in shortcut opens a headless loopback bridge with zero model workers. Open **Inkling2 Desktop** or send an inference request from Strata to use the model. The bridge has one resident worker after the first model request and reuses it for compatible requests.
 
 For a CHiPS installation, pass the directory on C: with `-ModelsDir` and set `-PreloadModel Inkling-2-Mini-SQv2-20-CHiPS` for the desktop shortcut. That setting applies when the desktop starts a new local bridge. A desktop connected to an already-running sign-in bridge sends its first request to the idle bridge. The sign-in shortcut always starts idle.
 
@@ -101,7 +107,7 @@ Finder previews files inside the configured directory. The HTTPS reader fetches 
 
 ## Hermes and Strata
 
-Choose a custom Chat Completions provider with base URL `http://127.0.0.1:18083/v1`. Select the exact model ID from `GET /v1/models`, for example `Inkling-2-Mini-SQ-15-abliterated`. The key-free desktop listens on loopback. Set reasoning off for the native adapter. For a shared machine or forwarded port, the console launcher supports `-UseTokens` and `-CopyToken Inference`.
+Choose a custom Chat Completions provider with base URL `http://127.0.0.1:18083/v1`. Select the exact model ID from `GET /v1/models`, for example `Inkling-2-Mini-SQ-15-abliterated`. The key-free desktop listens on loopback. The native adapter accepts `reasoning_effort` from `none` through `max`; the reply separates `reasoning_content` from `content`. For a shared machine or forwarded port, the console launcher supports `-UseTokens` and `-CopyToken Inference`.
 
 Strata can use the idle bridge on its first request. Set the connection name to **Inkling2 CUDA Engine (local)** to use its guarded local adapter. Compatible clients can read `allow_idle_load` and `context_preference` from `/v1/engine/status` and set `preserve_resident: true`. The bridge checks that flag under the same lock it uses to activate a model. It declines requests that would replace or resize another live worker.
 
@@ -114,7 +120,7 @@ Invoke-RestMethod http://127.0.0.1:18083/health
 Invoke-RestMethod http://127.0.0.1:18083/v1/engine/status
 ```
 
-The standalone web console starts on port 18081 with `./scripts/start-windows-console.ps1 -ModelsDir 'C:/Models/SC117' -PreviewDir ./docs -Open`. To unload an idle desktop worker, POST an empty JSON object to `/v1/engine/unload`.
+The standalone web console starts on port 18081 with `./scripts/start-windows-console.ps1 -ModelsDir 'C:/Models/SC117' -PreviewDir ./docs -Open`. To unload an idle desktop worker, POST an empty JSON object to `/v1/engine/unload`; the endpoint is idempotent. The idle watchdog also unloads after `INKLING2_IDLE_UNLOAD_SECS` seconds (default 300, `0` disables it).
 
 ## Publishing a Windows pair
 
@@ -128,7 +134,7 @@ $pair = @{ QualificationDir = $qualification; EngineRepo = $engine; Port = 18083
 
 Qualification tests CUDA, the tokenizer, one-shot generation and 131,072-context resident generation on all three weights. The receipt binds the sources, binaries and archives by SHA-256. Installation keeps rollback copies and preserves the original directory and desktop shortcuts. Verify the versions, installed chat reply and resident state.
 
-Push the qualified revisions to both main branches and dispatch the OS `release.yml` workflow on main. After OS validation, OS staging and engine CI pass on those revisions, publish with `./scripts/promote-native-pair.ps1 @pair -Stage Publish -Tag v1.5.4`. Each repository publishes checksums for its own assets.
+Push the qualified revisions to both main branches and dispatch the OS `release.yml` workflow on main. After OS validation, OS staging and engine CI pass on those revisions, publish with `./scripts/promote-native-pair.ps1 @pair -Stage Publish -Tag v1.5.5`. Each repository publishes checksums for its own assets.
 
 ## Linux diagnostic ISO
 

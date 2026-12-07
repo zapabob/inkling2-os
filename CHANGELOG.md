@@ -1,3 +1,11 @@
+## 1.5.5 - native reasoning and VRAM release
+
+- Accept all SC117 `reasoning_effort` levels and separate `reasoning_content` from the visible reply.
+- Show the thinking block in the console and add `high` to the reasoning selector.
+- Make `/v1/engine/unload` idempotent, add an idle unload watchdog and clear resident VRAM before `bench-tc`.
+- Attach the Windows engine child to a Job Object with `KILL_ON_JOB_CLOSE` and shut it down gracefully.
+- Merge the 1.5.4 scheduler and paired-engine work.
+
 ## 1.5.4 - scheduler and paired engine performance
 
 - Remove the redundant scheduler dedupe set and cache sorted task order.
