@@ -27,9 +27,15 @@ pub struct NativePrompt {
     pub stop_ids: Vec<u32>,
     pub channel_prefixes: Vec<Vec<u32>>,
     pub model_limit: usize,
+    pub reasoning_enabled: bool,
 }
 
-fn render(template: &str, messages: &[Value], tools: &Tools) -> Result<String, Error> {
+fn render(
+    template: &str,
+    messages: &[Value],
+    tools: &Tools,
+    reasoning_effort: &str,
+) -> Result<String, Error> {
     // Transformers records the ranges inside these tags without emitting text.
     let template = template
         .replace("{%- generation -%}", "{#- generation -#}")
@@ -68,8 +74,9 @@ fn render(template: &str, messages: &[Value], tools: &Tools) -> Result<String, E
     // The template emits a block only for a nonempty value. User data containing
     // reserved markers has already been rejected before rendering.
     let framed;
+    let thinking = reasoning_effort != "none";
     let messages =
-        if !tools.declarations.is_empty() && messages.iter().any(|m| m["role"] == "assistant") {
+        if !thinking && !tools.declarations.is_empty() && messages.iter().any(|m| m["role"] == "assistant") {
             framed = messages
                 .iter()
                 .cloned()
@@ -93,18 +100,25 @@ fn render(template: &str, messages: &[Value], tools: &Tools) -> Result<String, E
             messages => messages,
             tools => &tools.declarations,
             add_generation_prompt => true,
-            reasoning_effort => "none",
+            reasoning_effort => reasoning_effort,
         },
     )?;
-    if !tools.declarations.is_empty() {
+    if !thinking && !tools.declarations.is_empty() {
         text = text.replace(
             "<|content_thinking|><|content_thinking|><|end_message|>",
             native_tools::EMPTY_THINK,
         );
     }
-    // The model template ends after the last completed turn. Open the visible
-    // assistant channel in the same way as Strata's non-thinking Inkling path.
-    if !text.ends_with("<|content_text|>") {
+    // Open either the thinking channel (when reasoning_effort != "none")
+    // or the visible text/tool channel (when reasoning_effort == "none").
+    if thinking {
+        if !text.ends_with("<|message_model|>") {
+            text.push_str("<|message_model|>");
+        }
+        if !text.ends_with("<|content_thinking|>") {
+            text.push_str("<|content_thinking|>");
+        }
+    } else if !text.ends_with("<|content_text|>") {
         if !text.ends_with("<|message_model|>") {
             text.push_str("<|message_model|>");
         }
@@ -113,7 +127,7 @@ fn render(template: &str, messages: &[Value], tools: &Tools) -> Result<String, E
     Ok(text)
 }
 
-fn load_manifest(model: &StrataModelInfo) -> Option<Value> {
+pub fn load_manifest(model: &StrataModelInfo) -> Option<Value> {
     let mut file = File::open(&model.path).ok()?;
     file.seek(SeekFrom::Start(model.manifest_offset)).ok()?;
     let mut decoder = zstd::stream::read::Decoder::new(file.take(model.manifest_bytes)).ok()?;
@@ -129,7 +143,7 @@ fn load_manifest(model: &StrataModelInfo) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn manifest_limit(manifest: &Value) -> usize {
+pub fn manifest_limit(manifest: &Value) -> usize {
     manifest
         .pointer("/config/text_config/model_max_length")
         .and_then(Value::as_u64)
@@ -137,31 +151,47 @@ fn manifest_limit(manifest: &Value) -> usize {
         .min(MAX_CONTEXT_IDS as u64) as usize
 }
 
-pub fn model_context_limit(model: &StrataModelInfo) -> Option<usize> {
-    load_manifest(model).map(|m| manifest_limit(&m))
-}
-
+// Backwards-compatible helper for callers that do not request reasoning.
+// Current HTTP call sites use prepare_with_reasoning directly.
+#[allow(dead_code)]
 pub fn prepare(
     model: &StrataModelInfo,
+    manifest: &Value,
     messages: &[Value],
     max_output: u64,
     tools: Tools,
 ) -> Result<NativePrompt, InferenceError> {
-    let manifest = load_manifest(model).ok_or(MODEL_CONFIG_ERROR)?;
+    prepare_with_reasoning(model, manifest, messages, max_output, tools, "none")
+}
+
+pub fn prepare_with_reasoning(
+    model: &StrataModelInfo,
+    manifest: &Value,
+    messages: &[Value],
+    max_output: u64,
+    tools: Tools,
+    reasoning_effort: &str,
+) -> Result<NativePrompt, InferenceError> {
+    let reasoning_enabled = reasoning_effort != "none";
     let template = manifest["chat_template"]
         .as_str()
         .filter(|text| !text.is_empty() && text.len() <= 64 * 1024)
         .ok_or(MODEL_CONFIG_ERROR)?;
-    let tokenizer = load_tokenizer(model, &manifest)?;
+    let tokenizer = load_tokenizer(model, manifest)?;
 
     let token = |name| tokenizer.token_to_id(name).ok_or(MODEL_CONFIG_ERROR);
     let model_token = token("<|message_model|>")?;
     let text_token = token("<|content_text|>")?;
-    let stop_ids = vec![
+    let think_token = token("<|content_thinking|>")?;
+    // When reasoning is enabled, <|end_message|> terminates ONLY the thinking block
+    // before <|message_model|><|content_text|>, so we must NOT stop on <|end_message|>.
+    let mut stop_ids = vec![
         token("<|content_model_end_sampling|>")?,
-        token("<|end_message|>")?,
         token("<|endoftext|>")?,
     ];
+    if !reasoning_enabled {
+        stop_ids.insert(1, token("<|end_message|>")?);
+    }
     let added = tokenizer.get_added_tokens_decoder();
     let text_messages = native_tools::history(messages)?;
     let untrusted = serde_json::json!([&text_messages, &tools.declarations]).to_string();
@@ -172,24 +202,32 @@ pub fn prepare(
     {
         return Err(("400 Bad Request", "message contains a reserved model token"));
     }
-    let text = render(template, &text_messages, &tools).map_err(|_| MODEL_CONFIG_ERROR)?;
+    let text = render(template, &text_messages, &tools, reasoning_effort)
+        .map_err(|_| MODEL_CONFIG_ERROR)?;
     let encoding = tokenizer
         .encode(text, false)
         .map_err(|_| MODEL_CONFIG_ERROR)?;
     let input_ids = encoding.get_ids().to_vec();
-    if tools.declarations.is_empty() && !input_ids.ends_with(&[model_token, text_token]) {
+    let expected_channel = if reasoning_enabled { think_token } else { text_token };
+    if (reasoning_enabled || tools.declarations.is_empty())
+        && !input_ids.ends_with(&[model_token, expected_channel])
+    {
         return Err(MODEL_CONFIG_ERROR);
     }
-    let model_limit = manifest_limit(&manifest);
+    let model_limit = manifest_limit(manifest);
     if input_ids.len() as u64 + max_output > model_limit as u64 {
         return Err((
             "400 Bad Request",
             "prompt and reserved output exceed the model context (maximum 131072 tokens)",
         ));
     }
-    let channel_prefixes = tools
-        .channel_prefixes(&tokenizer)
-        .ok_or(MODEL_CONFIG_ERROR)?;
+    let channel_prefixes = if reasoning_enabled {
+        Vec::new()
+    } else {
+        tools
+            .channel_prefixes(&tokenizer)
+            .ok_or(MODEL_CONFIG_ERROR)?
+    };
     Ok(NativePrompt {
         channel_prefixes,
         tokenizer,
@@ -197,6 +235,7 @@ pub fn prepare(
         input_ids,
         stop_ids,
         model_limit,
+        reasoning_enabled,
     })
 }
 
@@ -265,7 +304,8 @@ mod tests {
         messages: &[Value],
         max: u64,
     ) -> Result<NativePrompt, InferenceError> {
-        super::prepare(model, messages, max, Tools::default())
+        let manifest = load_manifest(model).ok_or(MODEL_CONFIG_ERROR)?;
+        super::prepare(model, &manifest, messages, max, Tools::default())
     }
 
     #[test]
@@ -310,6 +350,7 @@ mod tests {
             include_str!("../assets/sc117/chat_template.jinja"),
             &turns,
             &tools,
+            "none",
         )
         .map_err(|e| e.to_string())?;
         // Golden output from the publisher's Jinja2 template with reasoning disabled.

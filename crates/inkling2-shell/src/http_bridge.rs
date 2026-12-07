@@ -15,7 +15,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cap_std::{ambient_authority, fs::Dir};
 use serde_json::{Value, json};
@@ -27,6 +27,7 @@ use inkling2_companion::voice_call::{VoicePersona, speak_text};
 use crate::hardened_fs::{list_jailed_dir, read_jailed_file};
 use crate::http_request::{bearer_matches, read_request};
 use crate::native_inference;
+use crate::neon_api::{NeonRuntime, handle_neon_endpoint};
 use crate::public_browser::{fetch_public_https, render_document};
 use crate::resident_engine::ResidentEngine;
 use crate::strata_catalog::StrataModelInfo;
@@ -124,11 +125,13 @@ pub struct BridgeContext {
     model_listing: Option<Dir>,
     active_connections: AtomicUsize,
     inference_slot: Mutex<Option<ResidentEngine>>,
+    last_inference_activity: Mutex<Instant>,
     resident: bool,
     experimental_lora: bool,
     upstream: Option<SocketAddr>,
     upstream_model: Option<String>,
     upstream_key: Option<String>,
+    neon: NeonRuntime,
 }
 
 fn json_escape(s: &str) -> String {
@@ -191,13 +194,20 @@ fn completion_json(model: &str, reply: native_inference::NativeReply) -> Value {
 
 // Close-delimited JSON accepts leading whitespace. A heartbeat keeps desktop fetch
 // alive during long native prefill, without inserting bytes into the model output.
-fn start_desktop_body(
+fn start_keepalive_body(
     stream: &mut TcpStream,
+    streaming: bool,
 ) -> std::io::Result<(std::sync::mpsc::Sender<()>, thread::JoinHandle<()>)> {
     let mut socket = stream.try_clone()?;
+    let mime = if streaming {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
+    let heartbeat: &[u8] = if streaming { b": prefill\n\n" } else { b"\n" };
     write!(
         stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n{SECURITY_HEADERS}Connection: close\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nCache-Control: no-store\r\n{SECURITY_HEADERS}Connection: close\r\n\r\n"
     )?;
     let (stop, rx) = std::sync::mpsc::channel();
     let writer = thread::spawn(move || {
@@ -205,7 +215,7 @@ fn start_desktop_body(
             rx.recv_timeout(Duration::from_secs(15)),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)
         ) {
-            if socket.write_all(b"\n").is_err() {
+            if socket.write_all(heartbeat).is_err() {
                 break;
             }
         }
@@ -213,7 +223,7 @@ fn start_desktop_body(
     Ok((stop, writer))
 }
 
-fn send_sse_completion(stream: &mut TcpStream, model: &str, reply: &native_inference::NativeReply) {
+fn sse_completion(model: &str, reply: &native_inference::NativeReply) -> String {
     let mut delta = reply.message.clone();
     if let Some(calls) = delta.get_mut("tool_calls").and_then(Value::as_array_mut) {
         for (i, call) in calls.iter_mut().enumerate() {
@@ -228,7 +238,11 @@ fn send_sse_completion(stream: &mut TcpStream, model: &str, reply: &native_infer
         json_escape(model),
         reply.finish
     );
-    let payload = format!("{chunk1}{chunk2}data: [DONE]\n\n");
+    format!("{chunk1}{chunk2}data: [DONE]\n\n")
+}
+
+fn send_sse_completion(stream: &mut TcpStream, model: &str, reply: &native_inference::NativeReply) {
+    let payload = sse_completion(model, reply);
     let resp = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\n{SECURITY_HEADERS}Content-Length: {}\r\nConnection: close\r\n\r\n{payload}",
         payload.len()
@@ -399,7 +413,17 @@ fn ensure_resident(
         return Ok(());
     }
     // Release the previous model before measuring the budget for its replacement.
-    slot.take();
+    let had_previous = slot.take().is_some();
+    if had_previous {
+        // Wait up to 2s for Windows WDDM / NVIDIA driver to reclaim freed VRAM pages.
+        for _ in 0..20 {
+            if native_inference::admit_model(model.trunk_bytes, read_free_vram(), capacity).is_ok()
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
     native_inference::admit_model(model.trunk_bytes, read_free_vram(), capacity)?;
     let worker = ResidentEngine::start(&ctx.engine_bin, &model.path, capacity)?;
     if worker
@@ -503,10 +527,10 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
             value["platform"] = json!(std::env::consts::OS);
             send_json(&mut stream, "200 OK", &value.to_string());
         }
-        ("POST", "/v1/engine/unload") if ctx.resident => {
+        ("POST", "/v1/engine/unload") => {
             if let Ok(mut slot) = ctx.inference_slot.try_lock() {
-                slot.take();
-                send_json(&mut stream, "200 OK", r#"{"state":"idle"}"#);
+                let released = slot.take().is_some();
+                send_json(&mut stream, "200 OK", &json!({"state":"idle","released":released}).to_string());
             } else {
                 send_error(&mut stream, "409 Conflict", "inference is in progress");
             }
@@ -562,8 +586,13 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or("inkling-2-mini");
+                let manifest = crate::native_prompt::load_manifest(&m);
+                let limits = native_inference::OutputLimits::for_build(
+                    manifest.as_ref().and_then(|v| v["build"].as_str()),
+                );
                 items.push(json!({"id":id, "object":"model", "owned_by":"SC117-Inkling2-OS",
-                    "context_length": crate::native_prompt::model_context_limit(&m), "bytes":m.file_bytes}).to_string());
+                    "context_length": manifest.as_ref().map(crate::native_prompt::manifest_limit), "bytes":m.file_bytes,
+                    "default_output_tokens":limits.default, "max_output_tokens":limits.max}).to_string());
             }
             let json = format!(r#"{{"object":"list","data":[{}]}}"#, items.join(","));
             send_json(&mut stream, "200 OK", &json);
@@ -761,6 +790,14 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
             }
         }
         ("POST", "/v1/gpu/bench-tc") => {
+            let Ok(mut slot) = ctx.inference_slot.try_lock() else {
+                send_error(&mut stream, "409 Conflict", "inference is in progress");
+                return;
+            };
+            // Release resident model VRAM so bench-tc never hits OOM or EXCLUSIVE_PROCESS conflict.
+            if slot.take().is_some() {
+                thread::sleep(Duration::from_millis(250));
+            }
             match Command::new(&ctx.engine_bin).arg("bench-tc").output() {
                 Ok(o) => {
                     let stderr_log = String::from_utf8_lossy(&o.stderr);
@@ -974,9 +1011,15 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
                 return;
             };
             let mut desktop_body = None;
-            let result = native_inference::prompt_and_limit(&body).and_then(|(messages, max)| {
+            let result = (|| {
+                let manifest = crate::native_prompt::load_manifest(&model)
+                    .ok_or(("503 Service Unavailable", "model manifest unavailable"))?;
+                let limits = native_inference::OutputLimits::for_build(manifest["build"].as_str());
+                let (messages, max) = native_inference::prompt_and_limit(&body, limits)?;
+                let effort = native_inference::reasoning_effort(&body)?;
                 let tools = crate::native_tools::Tools::from_request(&body)?;
-                let prompt = crate::native_prompt::prepare(&model, messages, max, tools)?;
+                let prompt =
+                    crate::native_prompt::prepare_with_reasoning(&model, &manifest, messages, max, tools, effort)?;
                 let mut capacity = native_inference::context_capacity(
                     &body,
                     prompt.input_ids.len() + max as usize,
@@ -988,19 +1031,18 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
                     ));
                 }
                 capacity = capacity.min(prompt.model_limit);
-                if !streaming
-                    && body["desktop_keepalive"].as_bool() == Some(true)
-                    && prompt.input_ids.len() > 512
-                {
-                    desktop_body =
-                        Some(start_desktop_body(&mut stream).map_err(|_| {
-                            ("503 Service Unavailable", "desktop connection closed")
-                        })?);
-                }
                 if ctx.resident {
                     ensure_resident(ctx, &mut slot, &model, capacity)?;
                 } else {
                     native_inference::admit_model(model.trunk_bytes, read_free_vram(), capacity)?;
+                }
+                if prompt.input_ids.len() > 512
+                    && (streaming || body["desktop_keepalive"].as_bool() == Some(true))
+                {
+                    desktop_body =
+                        Some(start_keepalive_body(&mut stream, streaming).map_err(|_| {
+                            ("503 Service Unavailable", "client connection closed")
+                        })?);
                 }
                 let result = native_inference::generate(
                     &ctx.engine_bin,
@@ -1016,11 +1058,25 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
                 {
                     slot.take();
                 }
+                if let Ok(mut last) = ctx.last_inference_activity.lock() {
+                    *last = Instant::now();
+                }
                 result
-            });
+            })();
             if let Some((stop, writer)) = desktop_body {
                 drop(stop);
                 let _ = writer.join();
+                if streaming {
+                    let payload = match result {
+                        Ok(reply) => sse_completion(model_id, &reply),
+                        Err((status, message)) => {
+                            let event = json!({"error":{"code":status,"message":message}});
+                            format!("data: {event}\n\ndata: [DONE]\n\n")
+                        }
+                    };
+                    let _ = stream.write_all(payload.as_bytes());
+                    return;
+                }
                 let value = match result {
                     Ok(reply) => completion_json(model_id, reply),
                     Err((status, message)) => json!({"status":status,"error":message}),
@@ -1039,11 +1095,23 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
             }
         }
         _ => {
-            send_json(
-                &mut stream,
-                "404 Not Found",
-                r#"{"error":"endpoint not found"}"#,
-            );
+            if let Some((status, json_body)) = handle_neon_endpoint(
+                method,
+                path,
+                &body,
+                &ctx.neon,
+                &ctx.voice,
+                &ctx.lora,
+                &ctx.state_dir,
+            ) {
+                send_json(&mut stream, status, &json_body);
+            } else {
+                send_json(
+                    &mut stream,
+                    "404 Not Found",
+                    r#"{"error":"endpoint not found"}"#,
+                );
+            }
         }
     }
 }
@@ -1129,11 +1197,13 @@ pub fn run_http_bridge(
         model_listing,
         active_connections: AtomicUsize::new(0),
         inference_slot: Mutex::new(None),
+        last_inference_activity: Mutex::new(Instant::now()),
         resident: env::var("INKLING2_RESIDENT").is_ok_and(|v| v == "1"),
         experimental_lora: env::var("INKLING2_EXPERIMENTAL_LORA").is_ok_and(|v| v == "1"),
         upstream,
         upstream_model: env::var("INKLING2_UPSTREAM_MODEL").ok(),
         upstream_key,
+        neon: NeonRuntime::new(),
     });
 
     let listener = TcpListener::bind(addr).map_err(|e| format!("bind {addr} failed: {e}"))?;
@@ -1166,6 +1236,28 @@ pub fn run_http_bridge(
                 && let Err((_, reason)) = ensure_resident(&state, &mut slot, model, 4096)
             {
                 eprintln!("Model preload: {reason}");
+            }
+        });
+    }
+    // Automatic idle VRAM release watchdog (default 300s; set INKLING2_IDLE_UNLOAD_SECS=0 to disable).
+    let idle_unload_secs: u64 = env::var("INKLING2_IDLE_UNLOAD_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(300);
+    if ctx.resident && idle_unload_secs > 0 {
+        let watchdog = Arc::clone(&ctx);
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_secs(15));
+            let idle_for = watchdog
+                .last_inference_activity
+                .lock()
+                .map(|t| t.elapsed())
+                .unwrap_or_default();
+            if idle_for >= Duration::from_secs(idle_unload_secs)
+                && let Ok(mut slot) = watchdog.inference_slot.try_lock()
+                && slot.take().is_some()
+            {
+                eprintln!("[Inkling2-Bridge] Auto-unloaded idle resident GPU engine after {}s", idle_for.as_secs());
             }
         });
     }

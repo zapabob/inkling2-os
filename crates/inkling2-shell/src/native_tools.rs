@@ -117,6 +117,75 @@ impl Tools {
         Some(choices)
     }
 
+    /// Decode a native SC117 turn that may begin inside `<|content_thinking|>`.
+    /// Extracts `reasoning_content` cleanly instead of rejecting special channel tokens with 502.
+    pub fn decode_with_reasoning(
+        &self,
+        tokenizer: &Tokenizer,
+        ids: &[u32],
+        finish: &str,
+        reasoning_enabled: bool,
+    ) -> Option<Value> {
+        if !reasoning_enabled {
+            return self.decode(tokenizer, ids, finish);
+        }
+        let end_msg_id = tokenizer.token_to_id("<|end_message|>")?;
+        let model_id = tokenizer.token_to_id(MODEL)?;
+        let text_id = tokenizer.token_to_id(TEXT)?;
+        let think_id = tokenizer.token_to_id("<|content_thinking|>")?;
+        let added = tokenizer.get_added_tokens_decoder();
+        let decode_plain = |seq: &[u32]| -> Option<String> {
+            let filtered: Vec<u32> = seq
+                .iter()
+                .copied()
+                .filter(|id| {
+                    tokenizer.id_to_token(*id).is_some()
+                        && !added.get(id).is_some_and(|t| t.special)
+                })
+                .collect();
+            tokenizer.decode(&filtered, false).ok()
+        };
+
+        // Strip optional leading <|content_thinking|> if echoed.
+        let body = ids.strip_prefix(&[think_id]).unwrap_or(ids);
+        if let Some(end_think_pos) = body.iter().position(|id| *id == end_msg_id) {
+            let reasoning = decode_plain(&body[..end_think_pos])?;
+            let mut rest = &body[end_think_pos + 1..];
+            // Trim trailing <|end_message|> on the visible answer if present.
+            if let Some(last_end) = rest.iter().rposition(|id| *id == end_msg_id) {
+                rest = &rest[..last_end];
+            }
+            if rest.is_empty() {
+                return Some(json!({
+                    "role": "assistant",
+                    "content": "",
+                    "reasoning_content": reasoning,
+                }));
+            }
+            let rest = rest.strip_prefix(&[model_id]).unwrap_or(rest);
+            let rest = rest.strip_prefix(&[text_id]).unwrap_or(rest);
+            if let Some(mut msg) = self.decode(tokenizer, rest, finish) {
+                if !reasoning.is_empty() {
+                    msg["reasoning_content"] = Value::String(reasoning);
+                }
+                return Some(msg);
+            }
+            let content = decode_plain(rest)?;
+            return Some(json!({
+                "role": "assistant",
+                "content": content,
+                "reasoning_content": reasoning,
+            }));
+        }
+        // Hit max_tokens while still inside <|content_thinking|>.
+        let reasoning = decode_plain(body)?;
+        Some(json!({
+            "role": "assistant",
+            "content": "",
+            "reasoning_content": reasoning,
+        }))
+    }
+
     /// Decode a single native SC117 message. Tool arguments become callable only after a stop.
     pub fn decode(&self, tokenizer: &Tokenizer, ids: &[u32], finish: &str) -> Option<Value> {
         let added = tokenizer.get_added_tokens_decoder();

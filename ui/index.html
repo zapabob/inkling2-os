@@ -756,6 +756,9 @@
               <span class="kv-label">Power / SM Clk</span>
               <span class="kv-val" id="sb-gpu-pwr">—</span>
             </div>
+            <div style="margin-top:8px;">
+              <button type="button" class="btn-secondary" id="btn-unload-gpu" style="width:100%;">Unload GPU (VRAM解放)</button>
+            </div>
           </div>
         </div>
 
@@ -811,10 +814,13 @@
                   </label>
                   <label>Max Tokens:
                     <select id="opt-max-tokens" class="mac-select">
-                      <option value="32" selected>32</option>
+                      <option value="" selected>Model default</option>
+                      <option value="32">32</option>
                       <option value="64">64</option>
                       <option value="128">128</option>
-                      <option value="256">256 (upstream)</option>
+                      <option value="256">256</option>
+                      <option value="512">512</option>
+                      <option value="1024">1024</option>
                     </select>
                   </label>
                   <label>Reasoning:
@@ -822,6 +828,7 @@
                       <option value="none" selected>none (fast)</option>
                       <option value="low">low</option>
                       <option value="medium">medium</option>
+                      <option value="high">high</option>
                     </select>
                   </label>
                 </div>
