@@ -1,7 +1,19 @@
-# Inkling2-OS 1.1.0 for Windows
+## 1.5.4 - scheduler and paired engine performance
+
+This release pairs console 1.5.4 with CUDA engine 1.5.4. The scheduler removes a redundant hash set and caches sorted order; the engine widens sm_86 GEMM shared-memory padding for a measured 48% throughput gain with unchanged numerics. All workspace tests and the CUDA test suite pass.
+
+# Inkling2 Desktop — release notes
 
-Pair the Windows console with the [1.1.0 CUDA engine](https://github.com/zapabob/inkling2-cuda-engine/releases/tag/v1.1.0). A desktop shortcut opens local chat, files and web access. Hermes can send conversations and function definitions to the same key-free loopback endpoint. The engine chooses a declared function, Hermes executes it, and the model can answer with the returned value.
+## 1.5.3 — conversation sharing
 
-The desktop embeds the SC117 tokenizer and reads the conversation template from the original SQ-10, SQ-15 or SQ-20 weights. The context can hold 131,072 tokens, including up to 128 output tokens. Each tool turn supports one function. Streaming clients receive buffered events when generation completes.
+The bridge now records chat turns in a bounded local history shared by the browser console and Strata. A thread started in either client can be opened in the other. The console adds a thread picker, ID field, Open and Delete controls, and an opt-in `Memory45 に保存` checkbox. Chat text is still never written to Memory45 without that explicit choice. The design, endpoints and limits are documented in `docs/CONVERSATION_SHARING.md`.
 
-See the [Windows setup and upgrade instructions](README.md#windows-console) and the [published Windows files and checksums](https://github.com/zapabob/inkling2-os/releases/tag/v1.1.0). The public Linux image is distributed under its own tag.
+This console package reports version 1.5.2 from `/health` and in the desktop title. The CUDA engine on this PC is separately released as 1.5.3 and is not changed by this package. `GET /v1/engine/status` does not expose an engine version field; verify the engine with `inkling2-engine.exe --version`.
+
+## 1.5.2 for Windows
+
+At sign-in, the registered shortcut starts a loopback bridge with the model unloaded. Open Inkling2 Desktop from its shortcut or send a model request from Strata. The first request to an idle bridge loads the selected model. USB scratch caching is opt-in with `-UseUsbCache`.
+
+The local API advertises on-demand support. Strata can ask the idle bridge to load a model while preventing replacement of any worker that became active in the meantime.
+
+Install the matching [CUDA engine 1.5.2](https://github.com/zapabob/inkling2-cuda-engine/releases/tag/v1.5.2) and verify each archive checksum. [Windows installation and Strata setup](https://github.com/zapabob/inkling2-os/blob/v1.5.2/README.md#windows-console)

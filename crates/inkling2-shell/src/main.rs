@@ -8,6 +8,7 @@
 //! - Cute girl voice TTS (`voice_call`) + 40x40-patch webcam pipeline (`camera_call`)
 //! - TLS 1.2+ SSRF-guarded internet & Hugging Face Hub client (`net_client`)
 
+mod conversation_store;
 mod hardened_fs;
 mod http_bridge;
 mod http_request;
@@ -15,6 +16,7 @@ mod muse_ssh;
 mod native_inference;
 mod native_prompt;
 mod native_tools;
+mod neon_api;
 mod net_client;
 mod public_browser;
 mod resident_engine;
@@ -443,7 +445,9 @@ fn handle_command(
 
 fn open_browser(url: &str) {
     if cfg!(target_os = "windows") {
-        let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+        let _ = inkling2_companion::background_command("cmd")
+            .args(["/C", "start", "", url])
+            .spawn();
     } else {
         let _ = Command::new("xdg-open").arg(url).spawn();
     }

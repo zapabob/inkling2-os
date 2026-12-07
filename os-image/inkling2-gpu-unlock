@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Inkling2OS wrapper for the RTX 3080 (10de:2216) gpu-unlock flow.
+# It delegates the full install/reboot/verify sequence to the kernel suite repo.
+set -euo pipefail
+
+REPO="/var/lib/inkling2/rtx3080-cuda135-kernels"
+UPSTREAM="https://github.com/zapabob/rtx3080-cuda135-kernels.git"
+APPLY=0
+
+for arg in "$@"; do
+    case "$arg" in
+        --apply) APPLY=1 ;;
+        *) echo "[WARN] Unknown argument: $arg" >&2 ;;
+    esac
+done
+
+if [[ $EUID -ne 0 ]]; then
+    echo "[ERROR] Run as root (sudo inkling2-gpu-unlock --apply)." >&2
+    exit 1
+fi
+
+if [[ ! -d "$REPO/.git" ]]; then
+    mkdir -p "$(dirname "$REPO")"
+    git clone --recurse-submodules "$UPSTREAM" "$REPO"
+else
+    git -C "$REPO" fetch --all --tags
+    git -C "$REPO" reset --hard origin/main
+    git -C "$REPO" submodule update --init --recursive
+fi
+
+if [[ $APPLY -ne 1 ]]; then
+    echo "[INFO] Dry run. Checkout ready at $REPO."
+    echo "[INFO] Pass --apply to install gpu-unlock and reboot."
+    exit 0
+fi
+
+exec "$REPO/scripts/linux/auto-gpu-unlock-rtx3080.sh" --apply

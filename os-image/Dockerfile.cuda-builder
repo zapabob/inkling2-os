@@ -17,6 +17,7 @@ WORKDIR /engine
 COPY --from=engine CMakeLists.txt ./
 COPY --from=engine include/ include/
 COPY --from=engine src/ src/
+COPY --from=engine third_party/ third_party/
 COPY --from=engine tests/ tests/
 RUN cmake -S . -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCUDAToolkit_ROOT=/usr/local/cuda-13.5 \
     && cmake --build /build --parallel 2 \

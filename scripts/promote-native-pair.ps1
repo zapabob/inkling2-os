@@ -4,10 +4,12 @@ param(
     [Parameter(Mandatory)][string]$QualificationDir,
     [Parameter(Mandatory)][string]$EngineRepo,
     [string]$ModelPath,
+    [string]$ResidentModelsDir,
     [ValidateRange(1024,65535)][int]$Port = 18081,
     [ValidateRange(0,65535)][int]$RustXngPort = 29483,
     [switch]$Resident,
-    [string]$PreloadModel = 'Inkling-2-Mini-SQ-15-abliterated',
+    [ValidatePattern('^[A-Za-z0-9._-]+$')][string]$PreloadModel,
+    [switch]$UseUsbCache,
     [switch]$SkipUsbCache,
     [string]$UsbWriteLog,
     [string]$UsbVerification,
@@ -81,7 +83,7 @@ foreach ($asset in $receipt.assets) {
 }
 $consoleZip = $files["inkling2-os-v$version-win64-console.zip"]
 $engineZip = $files['inkling2-cuda-engine-win64-sm120a.zip']
-$iso = $files['inkling2-os-v1.1.0-x86_64-sm120.iso']
+$iso = $files["inkling2-os-v$version-x86_64-sm120.iso"]
 if (-not $consoleZip -or -not $engineZip -or (-not $windowsOnly -and -not $iso)) { throw 'The paired release assets are incomplete.' }
 
 if ($Stage -eq 'Install') {
@@ -90,6 +92,14 @@ if ($Stage -eq 'Install') {
     if ((Get-FileHash -LiteralPath $source.FullName).Hash -ne $receipt.model_sha256 -or
         (Get-FileHash -LiteralPath $tokenizer).Hash -ne $receipt.tokenizer_sha256) {
         throw 'The model and tokenizer changed after qualification.'
+    }
+    $modelsDir = $source.DirectoryName
+    if ($ResidentModelsDir) {
+        if (!$Resident) { throw 'ResidentModelsDir requires a resident installation.' }
+        $modelsDir = (Get-Item -LiteralPath $ResidentModelsDir -ErrorAction Stop).FullName
+        if (!(Test-Path -LiteralPath (Join-Path $modelsDir "$PreloadModel.strata") -PathType Leaf)) {
+            throw 'The selected resident model was not found in ResidentModelsDir.'
+        }
     }
     $stageDir = (New-Item -ItemType Directory -Path (Join-Path $qualification ('install-' + (New-Guid).ToString('N')))).FullName
     Expand-Archive -LiteralPath $consoleZip -DestinationPath (Join-Path $stageDir 'console')
@@ -117,8 +127,8 @@ if ($Stage -eq 'Install') {
             (Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 3).console_mode -ne 'local') {
             throw 'Port is in use by a different service or authentication mode.'
         }
-        if (Get-CimInstance Win32_Process -Filter "ParentProcessId=$($service.ProcessId) AND Name='inkling2-engine.exe'") {
-            throw 'The installed console is currently processing a model request.'
+        if (Get-CimInstance Win32_Process -Filter "ParentProcessId=$($service.ProcessId) AND (Name='inkling2-engine.exe' OR Name='inkling2-engine-sq15.exe')") {
+            throw 'Unload the active resident engine before replacing its binaries.'
         }
     }
 
@@ -130,9 +140,9 @@ if ($Stage -eq 'Install') {
         if (Test-Path -LiteralPath $old -PathType Leaf) { Copy-Item -LiteralPath $old -Destination $backup }
     }
     $launch = @{
-        Port = $Port; ShellPath = $shell; EnginePath = $engine; ModelsDir = $source.DirectoryName
+        Port = $Port; ShellPath = $shell; EnginePath = $engine; ModelsDir = $modelsDir
         PreviewDir = Join-Path $osRepo 'docs'; RustXngPort = $RustXngPort
-        Resident = $Resident; PreloadModel = $PreloadModel; SkipUsbCache = $SkipUsbCache
+        Resident = $Resident; PreloadModel = $PreloadModel; UseUsbCache = $UseUsbCache; SkipUsbCache = $SkipUsbCache
     }
     if ($listener.Count) {
         $previousBridge = Get-Process -Id $service.ProcessId
@@ -162,9 +172,16 @@ if ($Stage -eq 'Install') {
     }
     $menu = [Environment]::GetFolderPath('Programs')
     $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $menu 'Inkling2-OS.lnk'))
-    $shortcut.TargetPath = (Get-Command pwsh.exe).Source
+    $pwsh = (Get-Command pwsh.exe).Source
+    $shortcut.TargetPath = Join-Path ([Environment]::SystemDirectory) 'conhost.exe'
     $launcher = (Resolve-Path (Join-Path $installation '../scripts/start-windows-console.ps1')).Path
-    $shortcut.Arguments = '-NoProfile -WindowStyle Hidden -File "' + $launcher + '" -Open -Port ' + $Port + ' -ModelsDir "' + $source.DirectoryName + '"'
+    $shortcut.Arguments = '--headless "' + $pwsh + '" -NoProfile -WindowStyle Hidden -File "' + $launcher + '" -Open -Port ' + $Port + ' -ModelsDir "' + $modelsDir + '"'
+    if ($Resident) {
+        $shortcut.Arguments += ' -Resident'
+        if ($PreloadModel) { $shortcut.Arguments += ' -PreloadModel "' + $PreloadModel + '"' }
+    }
+    if ($UseUsbCache -and !$SkipUsbCache) { $shortcut.Arguments += ' -UseUsbCache' }
+    if ($SkipUsbCache) { $shortcut.Arguments += ' -SkipUsbCache' }
     $shortcut.WorkingDirectory = Split-Path $installation
     $shortcut.WindowStyle = 7
     $shortcut.Save()

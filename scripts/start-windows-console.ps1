@@ -13,6 +13,7 @@ param(
     [switch]$UseTokens,
     [switch]$Resident,
     [string]$PreloadModel,
+    [switch]$UseUsbCache,
     [switch]$SkipUsbCache,
     [ValidateSet('Console', 'Inference')]
     [string]$CopyToken
@@ -101,17 +102,44 @@ $settings = @{
     INKLING2_ENGINE_BIN = if ($EnginePath) { (Resolve-Path -LiteralPath $EnginePath).Path } else { $null }
     INKLING2_MODELS_DIR = if ($ModelsDir) { (Resolve-Path -LiteralPath $ModelsDir).Path } else { $null }
     INKLING2_PREVIEW_DIR = if ($PreviewDir) { (Resolve-Path -LiteralPath $PreviewDir).Path } else { $null }
+    INKLING2_PRELOAD_MODEL = if ($Resident -and $PreloadModel) { $PreloadModel } else { $null }
 }
 if ($Resident) {
     $settings.INKLING2_RESIDENT = '1'
-    if ($PreloadModel) { $settings.INKLING2_PRELOAD_MODEL = $PreloadModel }
+    if (-not $env:INKLING2_EXPERT_VRAM_MIB -and -not $env:INKLING2_SQ15_EXPERT_VRAM_MIB) {
+        $settings.INKLING2_SQ15_EXPERT_VRAM_MIB = '6144'
+    }
+    if (-not $env:INKLING2_EXPERT_RAM_MIB -and -not $env:INKLING2_SQ15_EXPERT_RAM_MIB) {
+        $settings.INKLING2_SQ15_EXPERT_RAM_MIB = '2048'
+    }
+    if (-not $env:INKLING2_SQ15_CACHED_READS) { $settings.INKLING2_SQ15_CACHED_READS = '1' }
+    # SQv2-20 has 14.63 GiB of routed weights. Fit the remainder in host memory
+    # when WDDM reduces the GPU allocation. The engine clips both caps live.
+    if (-not $env:INKLING2_EXPERT_VRAM_MIB -and -not $env:INKLING2_SQV2_20_EXPERT_VRAM_MIB) {
+        $settings.INKLING2_SQV2_20_EXPERT_VRAM_MIB = '10366'
+    }
+    if (-not $env:INKLING2_EXPERT_RAM_MIB -and -not $env:INKLING2_SQV2_20_EXPERT_RAM_MIB) {
+        $settings.INKLING2_SQV2_20_EXPERT_RAM_MIB = '7038'
+    }
+    if (-not $env:INKLING2_SQV2_20_CACHED_READS) { $settings.INKLING2_SQV2_20_CACHED_READS = '1' }
+    if (-not $env:INKLING2_CUDA_GRAPHS -and -not $env:INKLING2_SQV2_20_CUDA_GRAPHS) {
+        $settings.INKLING2_SQV2_20_CUDA_GRAPHS = '1'
+    }
+    if (-not $env:INKLING2_BF16_TENSOR_CORES -and -not $env:INKLING2_SQV2_20_BF16_TENSOR_CORES) {
+        $settings.INKLING2_SQV2_20_BF16_TENSOR_CORES = '1'
+    }
     if (-not $env:INKLING2_EXPERT_VRAM_MIB) { $settings.INKLING2_EXPERT_VRAM_MIB = '2048' }
     if (-not $env:INKLING2_EXPERT_RAM_MIB) { $settings.INKLING2_EXPERT_RAM_MIB = '512' }
 }
-if ($SkipUsbCache) { $settings.INKLING2_EXPERT_USB_DIR = $null }
+if (!$UseUsbCache -or $SkipUsbCache) { $settings.INKLING2_EXPERT_USB_DIR = $null }
 $strataModels = Join-Path $env:LOCALAPPDATA 'Strata/model-weights/SC117/Inkling-2-Mini'
-if (-not $AdditionalModelsDirs -and (Test-Path -LiteralPath $strataModels -PathType Container)) {
-    $AdditionalModelsDirs = @($strataModels)
+if (-not $AdditionalModelsDirs) {
+    $registered = [Environment]::GetEnvironmentVariable('INKLING2_ADDITIONAL_MODEL_DIRS', 'User')
+    $AdditionalModelsDirs = @(@($strataModels) + @(
+        foreach ($list in $env:INKLING2_ADDITIONAL_MODEL_DIRS, $registered) {
+            if ($list) { $list.Split([IO.Path]::PathSeparator, [StringSplitOptions]::RemoveEmptyEntries) }
+        }
+    ) | Where-Object { [IO.Path]::IsPathFullyQualified($_) -and (Test-Path -LiteralPath $_ -PathType Container) } | Select-Object -Unique)
 }
 if ($AdditionalModelsDirs) {
     $settings.INKLING2_ADDITIONAL_MODEL_DIRS = ($AdditionalModelsDirs | ForEach-Object {

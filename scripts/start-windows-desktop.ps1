@@ -5,6 +5,7 @@ param(
     [string]$ModelsDir,
     [string]$PreloadModel = 'Inkling-2-Mini-SQ-15-abliterated',
     [switch]$RegisterAtLogon,
+    [switch]$UseUsbCache,
     [switch]$SkipUsbCache
 )
 
@@ -12,16 +13,26 @@ $ErrorActionPreference = 'Stop'
 if ($RegisterAtLogon) {
     $pwsh = Join-Path $env:LOCALAPPDATA 'Microsoft/WindowsApps/pwsh.exe'
     if (-not (Test-Path -LiteralPath $pwsh)) { $pwsh = (Get-Process -Id $PID).Path }
-    $arguments = '-NoProfile -STA -WindowStyle Hidden -File "' + $PSCommandPath + '" -Port ' + $Port
-    if ($ModelsDir) { $arguments += ' -ModelsDir "' + (Resolve-Path -LiteralPath $ModelsDir).Path.TrimEnd('\') + '"' }
-    if ($PreloadModel -notmatch '^[A-Za-z0-9._-]+$') { throw 'Invalid preload model ID.' }
-    $arguments += ' -PreloadModel "' + $PreloadModel + '"'
-    if ($SkipUsbCache) { $arguments += ' -SkipUsbCache' }
+    $desktopArgs = '-NoProfile -STA -WindowStyle Hidden -File "' + $PSCommandPath + '" -Port ' + $Port
+    $bridge = Join-Path $PSScriptRoot 'start-windows-console.ps1'
+    $logonArgs = '-NoProfile -WindowStyle Hidden -File "' + $bridge + '" -Port ' + $Port + ' -Resident'
+    if ($ModelsDir) {
+        $modelArgs = ' -ModelsDir "' + (Resolve-Path -LiteralPath $ModelsDir).Path.TrimEnd('\') + '"'
+        $desktopArgs += $modelArgs
+        $logonArgs += $modelArgs
+    }
+    if ($PreloadModel) {
+        if ($PreloadModel -notmatch '^[A-Za-z0-9._-]+$') { throw 'Invalid preload model ID.' }
+        $desktopArgs += ' -PreloadModel "' + $PreloadModel + '"'
+    }
+    if ($UseUsbCache -and !$SkipUsbCache) { $desktopArgs += ' -UseUsbCache' }
     $shell = New-Object -ComObject WScript.Shell
-    foreach ($folder in 'Programs','Startup') {
+    foreach ($folder in 'Programs','DesktopDirectory','Startup') {
         $link = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath($folder)) 'Inkling2 Desktop.lnk'))
-        $link.TargetPath = $pwsh
-        $link.Arguments = $arguments
+        $link.TargetPath = Join-Path ([Environment]::SystemDirectory) 'conhost.exe'
+        $arguments = if ($folder -eq 'Startup') { $logonArgs } else { $desktopArgs }
+        $link.Arguments = '--headless "' + $pwsh + '" ' + $arguments
+        $link.Description = if ($folder -eq 'Startup') { 'Local Inkling2 bridge for Strata (loads on first request)' } else { 'Open Inkling2 Desktop' }
         $link.WorkingDirectory = $PSScriptRoot
         $link.WindowStyle = 7
         $link.Save()
@@ -77,7 +88,7 @@ function Connect-InklingDesktop {
             throw '指定のポートは別のアプリが使用中です。'
         }
     } else {
-        $start = @{Port=$Port; Resident=$true; PreloadModel=$PreloadModel; SkipUsbCache=$SkipUsbCache}
+        $start = @{Port=$Port; Resident=$true; PreloadModel=$PreloadModel; UseUsbCache=$UseUsbCache; SkipUsbCache=$SkipUsbCache}
         if ($ModelsDir) { $start.ModelsDir = $ModelsDir }
         & (Join-Path $PSScriptRoot 'start-windows-console.ps1') @start
     }

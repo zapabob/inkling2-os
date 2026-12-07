@@ -40,9 +40,6 @@ pub struct StrataModelInfo {
 struct SectionEntry {
     offset: u64,
     size: u64,
-    // Parsed section identity is retained for diagnostics but not read by the catalog query API.
-    #[allow(dead_code)]
-    id: u32,
 }
 
 struct HeaderProbe {
@@ -94,16 +91,19 @@ fn probe_section_table(hdr: &[u8], table_off: usize, page: u64, file_len: u64) -
         let offset = le_u64(hdr, base);
         let size = le_u64(hdr, base + 8);
         let id = le_u32(hdr, base + 48);
-        *slot = SectionEntry { offset, size, id };
+        *slot = SectionEntry { offset, size };
 
         if id as usize != i {
             probe.ids = false;
+        }
+        if offset > file_len {
+            probe.ranges = false;
         }
         if size == 0 {
             continue;
         }
         probe.any_section = true;
-        if offset % page != 0 {
+        if !offset.is_multiple_of(page) {
             probe.aligned = false;
         }
         if offset < STRATA_PAGE_4K || offset.checked_add(size).is_none_or(|end| end > file_len) {
@@ -144,6 +144,9 @@ pub fn parse_strata_header_bytes(
     }
 
     let format_version = le_u16(hdr, 8);
+    if format_version != 1 {
+        return Err("unsupported STRATA format version".into());
+    }
     let section_count = le_u16(hdr, 14);
     if section_count as usize != STRATA_NUM_SECTIONS {
         return Err(format!("unexpected STRATA section count: {section_count}"));
@@ -156,6 +159,9 @@ pub fn parse_strata_header_bytes(
     }
 
     let (sections, page_size) = if p16k.strict() {
+        if le_u16(hdr, 0x10) != 0 {
+            return Err("unsupported SQv2 tile layout".into());
+        }
         (p16k.sections, STRATA_PAGE_16K as u32)
     } else if p4k.strict() {
         (p4k.sections, STRATA_PAGE_4K as u32)
@@ -260,14 +266,7 @@ fn scan_root(root: &Path) -> Vec<StrataModelInfo> {
 mod tests {
     use super::*;
 
-    fn write_sec(
-        hdr: &mut [u8],
-        table_off: usize,
-        idx: u32,
-        offset: u64,
-        size: u64,
-        flags: u32,
-    ) {
+    fn write_sec(hdr: &mut [u8], table_off: usize, idx: u32, offset: u64, size: u64, flags: u32) {
         let base = table_off + idx as usize * STRATA_SECTION_DESC_BYTES;
         hdr[base..base + 8].copy_from_slice(&offset.to_le_bytes());
         hdr[base + 8..base + 16].copy_from_slice(&size.to_le_bytes());
@@ -276,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_classic_4k_and_sqv2_16k_headers() {
+    fn parses_classic_4k_and_sqv2_16k_headers() -> Result<(), String> {
         let mut h4k = [0u8; STRATA_HEADER_NEED];
         h4k[0..8].copy_from_slice(b"STRATA\x00\x01");
         h4k[8..10].copy_from_slice(&1u16.to_le_bytes());
@@ -288,8 +287,7 @@ mod tests {
         write_sec(&mut h4k, STRATA_TABLE_OFFSET_4K, 4, 188416, 4096, 0);
         write_sec(&mut h4k, STRATA_TABLE_OFFSET_4K, 5, 0, 0, 0);
 
-        let info4 =
-            parse_strata_header_bytes(&h4k, 192_512, Path::new("SQ-20.strata")).expect("4K parse");
+        let info4 = parse_strata_header_bytes(&h4k, 192_512, Path::new("SQ-20.strata"))?;
         assert_eq!(info4.page_size, 4096);
         assert_eq!(info4.manifest_offset, 4096);
         assert_eq!(info4.manifest_bytes, 8192);
@@ -301,10 +299,31 @@ mod tests {
         h16k[8..10].copy_from_slice(&1u16.to_le_bytes());
         h16k[12..14].copy_from_slice(&1u16.to_le_bytes());
         h16k[14..16].copy_from_slice(&6u16.to_le_bytes());
-        write_sec(&mut h16k, STRATA_TABLE_OFFSET_16K, 0, 19_374_751_744, 10_699, 0);
-        write_sec(&mut h16k, STRATA_TABLE_OFFSET_16K, 1, 16_384, 3_671_130_112, 0);
+        write_sec(
+            &mut h16k,
+            STRATA_TABLE_OFFSET_16K,
+            0,
+            19_374_751_744,
+            10_699,
+            0,
+        );
+        write_sec(
+            &mut h16k,
+            STRATA_TABLE_OFFSET_16K,
+            1,
+            16_384,
+            3_671_130_112,
+            0,
+        );
         write_sec(&mut h16k, STRATA_TABLE_OFFSET_16K, 2, 0, 0, 0);
-        write_sec(&mut h16k, STRATA_TABLE_OFFSET_16K, 3, 19_374_620_672, 114_688, 1);
+        write_sec(
+            &mut h16k,
+            STRATA_TABLE_OFFSET_16K,
+            3,
+            19_374_620_672,
+            114_688,
+            1,
+        );
         write_sec(
             &mut h16k,
             STRATA_TABLE_OFFSET_16K,
@@ -313,22 +332,32 @@ mod tests {
             15_703_474_176,
             0,
         );
-        write_sec(&mut h16k, STRATA_TABLE_OFFSET_16K, 5, 19_374_735_360, 383, 0);
+        write_sec(
+            &mut h16k,
+            STRATA_TABLE_OFFSET_16K,
+            5,
+            19_374_735_360,
+            383,
+            0,
+        );
 
         let info16 = parse_strata_header_bytes(
             &h16k,
             19_374_768_128,
             Path::new("Inkling-2-Mini-SQv2-20-CHiPS.strata"),
-        )
-        .expect("16K SQv2 parse");
+        )?;
         assert_eq!(info16.page_size, 16384);
         assert_eq!(info16.manifest_offset, 19_374_751_744);
         assert_eq!(info16.manifest_bytes, 10_699);
         assert_eq!(info16.trunk_bytes, 3_671_130_112);
+        h16k[0x10] = 1;
+        assert!(parse_strata_header_bytes(&h16k, 19_374_768_128, Path::new("bad.strata")).is_err());
+        h16k[0x10] = 0;
 
         // Overlapping 16K sections must be rejected
         write_sec(&mut h16k, STRATA_TABLE_OFFSET_16K, 1, 16_384, 32_768, 0);
         write_sec(&mut h16k, STRATA_TABLE_OFFSET_16K, 4, 32_768, 16_384, 0);
         assert!(parse_strata_header_bytes(&h16k, 19_374_768_128, Path::new("bad.strata")).is_err());
+        Ok(())
     }
 }

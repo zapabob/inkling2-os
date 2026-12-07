@@ -508,6 +508,15 @@
       padding: 3px 8px;
       font-size: 12px;
     }
+    .inline-controls input.mac-input {
+      width: 220px;
+      padding: 3px 8px;
+      font-size: 12px;
+    }
+    #conv-bar {
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
 
     /* Dashboard / Panel Views */
     .panel-container {
@@ -723,7 +732,7 @@
           <h3 class="side-section-title">Active Model</h3>
           <div class="side-card">
             <select id="model-select" class="mac-select" aria-label="Select local .strata model">
-              <option value="Inkling-2-Mini-SQ-10-abliterated">Loading models…</option>
+              <option value="" disabled selected>Loading models…</option>
             </select>
             <div class="kv-row" style="margin-top:8px;">
               <span class="kv-label">Runtime</span>
@@ -742,6 +751,9 @@
             <div class="kv-row">
               <span class="kv-label">Device</span>
               <span class="kv-val" id="sb-gpu-name">Detecting…</span>
+            </div>
+            <div id="sb-other-gpus" hidden>
+              <div class="kv-row"><span class="kv-label">Also detected</span><span class="kv-val" id="sb-other-gpu-names"></span></div>
             </div>
             <div class="kv-row">
               <span class="kv-label">VRAM</span>
@@ -798,6 +810,19 @@
           </div>
 
           <div class="composer-wrap">
+            <div class="composer-opts" id="conv-bar">
+              <div class="inline-controls">
+                <label>会話
+                  <select id="conv-select" class="mac-select" aria-label="保存済みの会話">
+                    <option value="">新しい会話</option>
+                  </select>
+                </label>
+                <input id="conv-id" class="mac-input" type="text" spellcheck="false" placeholder="conversation id" aria-label="会話ID（Strataと共有）" />
+                <button type="button" class="btn-secondary" id="btn-conv-open">開く</button>
+                <button type="button" class="btn-secondary" id="btn-conv-delete">削除</button>
+                <label><input type="checkbox" id="opt-remember" /> Memory45 に保存</label>
+              </div>
+            </div>
             <div class="composer-inner">
               <div class="composer-bar">
                 <textarea id="chat-input" class="composer-input" rows="1" placeholder="メッセージを入力… (Enterで送信 / Shift+Enterで改行)"></textarea>

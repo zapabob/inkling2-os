@@ -1,118 +1,134 @@
-# Inkling2 Desktop 1.1.0 for Windows
+# Inkling2 Desktop 1.5.4
 
-Open **Inkling2 Desktop** to chat with a local SC117 model, read a document, browse the web or open Windows apps and settings. Hermes Agent and Strata can use the same native CUDA worker at `http://127.0.0.1:18083/v1`. The Windows desktop runs directly on the PC and can open at sign-in.
+Inkling2 Desktop runs a resident SC117 model on your Windows GPU. Open chat, documents, web search and applications from the desktop, or connect Hermes and Strata to the same model. NEON adds console APIs for system inspection, explicit memory, camera status and queued speech. The local bridge now also keeps one conversation history for the browser console and Strata, with opt-in export of a turn into Memory45.
 
-Download both [Inkling2-OS for Windows](https://github.com/zapabob/inkling2-os/releases/tag/v1.1.0) and the [matching CUDA engine](https://github.com/zapabob/inkling2-cuda-engine/releases/tag/v1.1.0). Each release includes SHA-256 checksums. Supply your original SC117 SQ-10, SQ-15 or SQ-20 `.strata` weights. The desktop includes their tokenizer. The public Linux diagnostic ISO is available from the [Linux releases](https://github.com/zapabob/inkling2-os/releases?q=linux).
+[Windows console ZIP and checksums](https://github.com/zapabob/inkling2-os/releases/tag/v1.5.4) · [CUDA engine and runtime DLLs](https://github.com/zapabob/inkling2-cuda-engine/releases/tag/v1.5.4) · [Conversation-sharing console update](https://github.com/zapabob/inkling2-os/releases/tag/v1.5.2-conversations) · [Linux diagnostic releases](https://github.com/zapabob/inkling2-os/releases?q=linux)
 
-![Inkling2 Desktop on Windows and the 131,072-token context setting. The SQ-10 hardware check used a short reference prompt.](docs/media/inkling2-desktop-131k.png)
+## Performance in 1.5.4
 
-In **Inkling2 Desktop → Inkling2 に話す**, choose **Context → 131,072 tokens** for the largest window. This includes conversation history, formatting tokens and the space reserved for the reply. The Windows qualification checks short reference answers on all three models with this setting. Full-window document recall and throughput remain unmeasured.
+The task scheduler now uses the task map itself as the deduplication set instead of a second hash
+set, and caches its sorted order between reads. Its three new unit tests cover deduplication after
+cancellation, ordering after mutation and global stop/resume; the whole workspace test suite passes.
+Microbenchmark timing on the build PC was inconclusive under background load, so no speedup is
+claimed for the scheduler from timing alone.
+
+The paired CUDA engine widens its sm_86 shared-memory padding. On an RTX 3080 companion with
+M=N=1024, K=2048, the promoted FP16 Tensor Core GEMM rose from 73,662 to 109,056 GFLOP/s (+48%)
+with identical maximum absolute error (0.013450). All CUDA 13.5 sm_120a tests and the Ampere GEMM
+accuracy test pass. [Engine notes](https://github.com/zapabob/inkling2-cuda-engine/blob/v1.5.4/README.md#performance-in-154)
+
+## One conversation across the browser and Strata
+
+The bridge records each chat turn under a thread ID, so a conversation started in Strata can be opened in the browser console and the other way around. No Strata setting is needed: its normal requests already carry the full history, which the bridge recognises. In the console, use the thread picker above the composer or paste a `conv-...` ID into the ID field and choose **開く**. **新しい会話** starts a fresh thread. The `Memory45 に保存` checkbox writes the latest user text to Memory45 after a successful reply; it is off by default.
+
+The four loopback endpoints are `GET/POST /v1/conversations` and `GET/DELETE /v1/conversations/{id}`. See [conversation sharing](docs/CONVERSATION_SHARING.md) for the request contract, the research behind the design, and the local-only security limits. Memory45 itself remains explicit: chat text is never written there without the opt-in.
+
+![Windows desktop with the model and context selectors](docs/media/inkling2-desktop-131k.png)
+
+## Repeating a question on the Windows desktop
+
+With CHiPS already loaded at a context capacity of 131,072, the median time to answer the same question fell from **47.80 s to 3.13 s** on the measured PC. The RTX 5060 Ti ran the transformer and the RTX 3080 handled the BF16 output projection. Each build used one resident worker for its three repeats.
+
+| Time from sending the request to receiving the answer | Repeat 1 | Repeat 2 | Repeat 3 | Median |
+| --- | ---: | ---: | ---: | ---: |
+| 1.5.0 | 48.75 s | 47.80 s | 47.61 s | 47.80 s |
+| Resident prefix update in 1.5.1 | 3.13 s | 3.19 s | 3.09 s | 3.13 s |
+
+Both runs used the same 29-token arithmetic prompt, temperature zero, an eight-token output limit and identical expert placement. Every repeat returned `4` in one generated token and stopped normally. The update reused 28 input tokens. Changing the question to `3 + 5` returned `8` and took 47.79 s on the old build and 47.86 s on the updated build. The repeat measurement covers a short matching prompt on this PC. [Engine timings and cache conditions](https://github.com/zapabob/inkling2-cuda-engine/blob/v1.5.1/README.md#resident-chips-prompt-processing)
+
+The Windows launcher, GPU status checks and inference workers now run without a separate console window. Ten GPU status refreshes on the installed desktop produced zero visible helper consoles.
+
+For a resident model on a dedicated NVMe, point both the console and the desktop launcher at the directory containing that model. For example, pass `-ModelsDir C:\Inkling2-Models\Kujira\Inkling-2-Mini-Strata-CHiPS-Abliterated -PreloadModel Inkling-2-Mini-SQv2-20-CHiPS` and enable `-Resident` on the console. Register each model ID from a single directory. The Windows paired installer accepts the same directory through `-ResidentModelsDir` while it checks the SQ-10 qualification file separately. To verify which copy the running worker opened, use the PID from `/v1/engine/status` and inspect its Windows command line.
+
+## CHiPS on Windows with two GPUs
+
+The RTX 5060 Ti 16 GB runs the transformer. When an RTX 3080 10 GB has room, the engine places the 883.4 MiB BF16 vocabulary projection on it. The engine allocates expert-cache slots at startup and reads an expert from the original model file when a token first routes to it.
+
+| Installed desktop at 131,072 context capacity | Previous engine | First-use loading and two GPUs |
+| --- | ---: | ---: |
+| HTTP request to engine ready | 93.71 s | 22.42 s |
+| HTTP request to the first correct answer | 121.11 s | 82.25 s |
+
+Each column is one fresh worker on the same Windows PC with CUDA 13.5, the same 18.04 GiB CHiPS pack on SATA SSD, and the same question, *What is 2 + 2? Reply only with the digit.* Both returned **4** with a stop token (29 prompt tokens, output limit 8). Repeating the question on the new resident worker took 22.96 s.
+
+At 4,096 context capacity, two isolated cold trials per build gave median engine-ready times of 128.23 s and 21.22 s. The old startup spent 62.18 s loading experts into VRAM and 31.80 s loading experts into pinned RAM (medians). The new loader fetched 1,690 experts on the first question and zero additional experts on the repeat. A single-GPU control reached ready in 18.37 s on the new loader. The main startup saving came from deferred reads. [Engine benchmark, controls and settings](https://github.com/zapabob/inkling2-cuda-engine/blob/v1.5.0/README.md#windows-chips-cold-start-on-two-gpus)
+
+## Use NEON from a local client
+
+With the desktop running, inspect the available task executors and ask for the host OS, architecture and logical CPU count. Each submitted task needs a fresh ID. Windows listens on loopback and requires no key by default.
+
+```powershell
+$api = 'http://127.0.0.1:18083/v1'
+Invoke-RestMethod "$api/agent/status"
+$task = @{ task_id = (New-Guid).ToString(); skill = 'sys.info' } | ConvertTo-Json
+Invoke-RestMethod "$api/agent/tasks" -Method Post -ContentType 'application/json' -Body $task
+```
+
+The task service also runs `perception.status`. Camera capture is opt-in through the operator's launch environment and discards the temporary image. The observation describes the capture. SC117 image understanding is outside the supplied model path. Speech stops between sentences. Explicit memory feedback persists as an unverified observation and can be recalled with its source after restart. Learning evaluation is advisory. The CUDA engine supports manually activated native adapters, while the HTTP learning routes operate on separate companion state.
+
+See the [NEON architecture](docs/NEON_ARCHITECTURE.md), [Hermes API and examples](docs/HERMES_INTEGRATION.md) and [Neural Memory45 storage limits](docs/NEURAL_MEMORY45.md).
 
 ## Windows console
 
-### Resident desktop on Windows
+In resident mode the Windows launcher enables CUDA 13.5 projection graphs and BF16 Tensor Cores for 16 KiB SQ-20 models. It gives routed weights a separate GPU and host memory budget. First use of an expert includes its storage read. Set `INKLING2_SQV2_20_EAGER_PRELOAD=1` to populate resident expert slots before readiness, or `INKLING2_AMPERE_HEAD=0` to keep the output projection on the primary GPU. The engine log reports the actual placement, per-request storage wait, graph launches and BF16 kernel launches. Set `INKLING2_SQV2_20_CUDA_GRAPHS` or `INKLING2_SQV2_20_BF16_TENSOR_CORES` to `0` before starting the console to compare the paths independently.
 
-**Context → Auto** sizes the resident worker for the tokenized conversation. Native chat requests can also specify `"context_length": 131072`. Each successful reply and its user message stay in this tab until you start a new conversation or switch models. The output setting reserves up to 128 tokens inside the selected window.
+The desktop also recognises the 16 KiB SQv2 layout used by [Kujira’s CHiPS SQ-20 pack](https://huggingface.co/Kujira/Inkling-2-Mini-Strata-CHiPS-Abliterated). Keep the downloaded `.strata` in place. Pass its directory through `-AdditionalModelsDirs` on `start-windows-console.ps1`, or add the directory to the per-user `INKLING2_ADDITIONAL_MODEL_DIRS` environment variable for desktop launches (separate Windows paths with semicolons). Restart the console and select `Inkling-2-Mini-SQv2-20-CHiPS` from the model menu. The same ID is returned by `/v1/models` and accepted by `/v1/chat/completions`. The pack supplies its chat template and can use the embedded SC117 tokenizer.
 
-The HTTP model list advertises the native context limit. `GET /v1/engine/status` reports the current resident capacity and worker PID. Increasing capacity can reload the model. The bridge checks measured GPU headroom before loading. Long prompts are processed locally and can take substantially longer than short chats.
+Use an RTX 5060 Ti 16 GB or a compatible Blackwell `sm_120a` system with a CUDA 13.5-capable driver, PowerShell 7.4 or newer and original SC117 SQ-10, SQ-15 or SQ-20 `.strata` weights. The desktop embeds the SC117 tokenizer and reads the chat template from the model. The two Windows archives include the shell, CUDA executable and its runtime libraries. Supply the weights separately.
 
-Extract the Windows console archive into an empty directory, then extract the matching
-engine archive into its `bin` directory. With PowerShell 7.4 or newer, run the desktop
-launcher from the extracted directory. Replace the example model directory with your
-own SC117 weights. The bridge includes the publisher's tokenizer for SQ-10, SQ-15 and SQ-20.
+1. Compare each downloaded ZIP to the SHA-256 file in its own release. Extract the desktop ZIP into an empty directory and the engine ZIP into its `bin` subdirectory.
+2. From the desktop directory, check both versions. Then open the desktop using your model directory.
 
 ```powershell
-./scripts/start-windows-desktop.ps1 -ModelsDir 'C:/Models/SC117' -RegisterAtLogon
+./bin/inkling2-shell.exe --version
+./bin/inkling2-engine.exe --version
 ./scripts/start-windows-desktop.ps1 -ModelsDir 'C:/Models/SC117'
 ```
 
-Check the running version with `(Invoke-RestMethod http://127.0.0.1:18083/health).version`. In the extracted directory, `./bin/inkling2-shell.exe --version` and `./bin/inkling2-engine.exe --version` should both print `1.1.0`.
+Both binaries should report `1.5.4`. To install the desktop and Start menu shortcuts and register the local Strata bridge at sign-in, run the desktop launcher with `-RegisterAtLogon`. The sign-in shortcut opens a headless loopback bridge with zero model workers. Open **Inkling2 Desktop** or send an inference request from Strata to use the model. The bridge has one resident worker after the first model request and reuses it for compatible requests.
 
-For an existing installation made with the qualification script, follow [Publishing a Windows pair](#publishing-a-windows-pair). Its install step saves the current binaries, replaces them in the original directory, and verifies the installed pair. Existing weights, per-user state and shortcuts keep their paths.
+For a CHiPS installation, pass the directory on C: with `-ModelsDir` and set `-PreloadModel Inkling-2-Mini-SQv2-20-CHiPS` for the desktop shortcut. That setting applies when the desktop starts a new local bridge. A desktop connected to an already-running sign-in bridge sends its first request to the idle bridge. The sign-in shortcut always starts idle.
 
-The current user's Start menu and Startup folder receive an **Inkling2 Desktop** shortcut.
-The desktop opens applications, documents, Web search, Tor Browser, Windows Settings and
-Task Manager. Install the signed Windows x86-64 package from the [Tor Project](https://www.torproject.org/download/)
-in `%LOCALAPPDATA%/Programs/Tor Browser` to enable its native launcher. Choose Connect
-in Tor Browser on first use. The HTTPS reader rejects onion addresses before DNS resolution.
-The Tor package is distributed separately.
-The loopback bridge stays available after the window closes. On port 18083, Strata can use
-`http://127.0.0.1:18083/v1` without a key. To disable automatic launch, remove the
-**Inkling2 Desktop** shortcut from `shell:startup`.
+The Windows launcher uses internal storage for scratch caching by default. To opt in to removable scratch storage, start a new console with `-UseUsbCache` and set `INKLING2_EXPERT_USB_DIR` to the desired writable directory if the drive is not discovered automatically. The model can stay on the internal NVMe. An existing qualified installation can be upgraded in place using the install stage below.
 
-The default preload model is `Inkling-2-Mini-SQ-15-abliterated`. Select another ID with
-`-PreloadModel`. The worker retains one model, resets each conversation's sequence state
-and releases the previous model when switching. `GET /v1/engine/status` reports the live
-worker state. `POST /v1/engine/unload` with an empty JSON object frees an idle worker.
-The desktop's initial expert cache caps are 2 GiB VRAM and 512 MiB pinned RAM.
-Add `-SkipUsbCache` when the removable drive is in use by the Linux installer.
+## Chat, files and web
 
-Build with `cargo build --release --locked --workspace -j 1`. From a Windows bundle, the launcher selects the packaged executable automatically. In PowerShell 7.4 or later, run:
+Set `INKLING2_PRELOAD_CONTEXT=131072` before launching a resident console to allocate that context on startup. The default is 4,096 and the model's manifest caps the requested value. Long desktop requests keep the connection alive and allocate time for the requested output as well as the input.
 
-```powershell
-./scripts/start-windows-console.ps1 -EnginePath 'C:/Models/bin/inkling2-engine.exe' -ModelsDir 'H:/Models/SC117-SQ-10' -PreviewDir ./docs -Open
-```
+Open **Inkling2 に話す**, select a model and send a message. **Context → Auto** selects a worker capacity for the conversation. **131,072 tokens** includes the prompt, history and reserved reply. The three SC117 tiers default to 512 output tokens and accept up to 1,024, within that context. The hardware qualification uses short prompts at the maximum capacity. Full-window recall and throughput are separate measurements.
 
-The default address is `http://127.0.0.1:18081/`. The launcher defaults to key-free local mode. Use `-UseTokens` on shared Windows machines or when forwarding the port. In that mode, `-CopyToken Console` copies the console credential for **Unlock**.
+Finder previews files inside the configured directory. The HTTPS reader fetches public pages and removes scripts. For web search, build the pinned RustXNG v0.32.0 revision from the [GitLab mirror](https://gitlab.com/sahenjp/rustxng-mirror) and run `./scripts/start-rustxng-full.ps1 -Binary 'C:/Tools/rustxng.exe'`. The launcher validates the full search profile and accepts a local configuration through `-Config`. Search queries go to enabled providers. The native Tor launcher opens the signed [Tor Browser](https://www.torproject.org/download/) installed under `%LOCALAPPDATA%/Programs/Tor Browser`.
 
-In Strata, add a custom OpenAI Chat Completions connection with base URL `http://127.0.0.1:18081/v1` and use the exact model ID returned by `GET /v1/models`. Local mode does not require an API key. When the launcher uses `-UseTokens`, configure the **Inference** token.
+## Hermes and Strata
 
-Use the CUDA executable that supports `generate-token-ids`. The shell reads the matching model chat template and tokenizer, and the engine accepts the resulting token IDs. Select no reasoning for the native adapter.
+Choose a custom Chat Completions provider with base URL `http://127.0.0.1:18083/v1`. Select the exact model ID from `GET /v1/models`, for example `Inkling-2-Mini-SQ-15-abliterated`. The key-free desktop listens on loopback. Set reasoning off for the native adapter. For a shared machine or forwarded port, the console launcher supports `-UseTokens` and `-CopyToken Inference`.
 
-### Using Hermes Agent
+Strata can use the idle bridge on its first request. Set the connection name to **Inkling2 CUDA Engine (local)** to use its guarded local adapter. Compatible clients can read `allow_idle_load` and `context_preference` from `/v1/engine/status` and set `preserve_resident: true`. The bridge checks that flag under the same lock it uses to activate a model. It declines requests that would replace or resize another live worker.
 
-With the desktop running, choose a custom Chat Completions provider in Hermes. Set its base URL to `http://127.0.0.1:18083/v1` and select an ID from `GET /v1/models`, for example `Inkling-2-Mini-SQ-15-abliterated`. The local connection is key-free. Configure the model context as 131,072, maximum output as 128 tokens per turn and reasoning as off.
+The model list advertises context and output limits. Each tool turn can select one declared function. Hermes validates and executes it under its own permissions and sends the result back with its call ID. During longer input processing the streaming endpoint sends keepalives, then delivers the completed response as buffered events.
 
-Hermes sends its function declarations with the conversation. The bridge renders them with the model's own template, decodes one declared function call per assistant turn and returns its name, JSON arguments and call ID. Hermes executes the function under its configured permissions and sends the tool result back with that ID. Both ordinary JSON and buffered streaming responses support this exchange.
-
-### SQ-15 and SQ-20 on Windows
-
-The launcher also scans the installed Strata folder under `%LOCALAPPDATA%/Strata/model-weights/SC117/Inkling-2-Mini`. You can add other model folders with `-AdditionalModelsDirs`. The bridge uses a tokenizer supplied by the model manifest or model folder when present, and otherwise uses its embedded SC117 tokenizer. On this workstation the launcher detects the NVMe, SATA SSD and removable USB by their Windows storage bus. The engine keeps priority experts in VRAM and CPU RAM, then caches cold experts in temporary files of up to 256 MiB per drive. It leaves 2 GiB free per volume and uses the original weights when a cache is unavailable. The installed Start menu entry opens the local GUI.
-
-### Publishing a Windows pair
-
-In the x64 Visual Studio Developer PowerShell, set `$engine` to the CUDA engine checkout,
-`$sq10`, `$sq15` and `$sq20` to the original model files, and `$qualification` to a new
-output directory. The original SC117 weights can be qualified in directories containing only the model files.
+The desktop preloads SQ-15 by default. One model stays resident. A local CHiPS worker can reuse a matching input prefix for the next request. Other model paths start each request with fresh sequence state. The SQ-15 desktop profile caps expert placement at 6,144 MiB VRAM and 2,048 MiB pinned RAM and uses the Windows file cache for remaining expert reads. Actual allocations depend on available memory. Classic SQ-10 and SQ-20 retain the 2,048/512 MiB desktop caps. The launcher discovers installed Strata weights and can also use `-AdditionalModelsDirs`. The [engine README](https://github.com/zapabob/inkling2-cuda-engine/blob/v1.5.1/README.md) lists cache controls.
 
 ```powershell
-./scripts/qualify-native-pair.ps1 -WindowsOnly -EngineRepo $engine -Model $sq10 -AdditionalModel @($sq15, $sq20) -CudaRoot $env:CUDA_PATH -OutputDir $qualification
-```
-
-Push each tested source change to its repository's `main`. The engine push builds the CUDA runtime, checks the token protocol and stages the source.
-The OS push runs both Rust workspace jobs and the boot tests. Start the OS packaging
-workflow on the same main revision and check the resulting run:
-
-```powershell
-gh workflow run release.yml --repo zapabob/inkling2-os --ref main
-gh run list --repo zapabob/inkling2-os --branch main --commit (git rev-parse HEAD)
-gh run list --repo zapabob/inkling2-cuda-engine --branch main --commit (git -C $engine rev-parse HEAD)
-```
-
-The three-model hardware run must complete before installing or publishing. Its receipt binds the source, model files, ZIP archives and binaries to SHA-256 digests. Requalify after changing packaged source.
-
-```powershell
-$promotion = @{ QualificationDir = $qualification; EngineRepo = $engine; Port = 18083 }
-./scripts/promote-native-pair.ps1 @promotion -Stage Install -ModelPath $sq10 -Resident -SkipUsbCache
+Invoke-RestMethod http://127.0.0.1:18083/health
 Invoke-RestMethod http://127.0.0.1:18083/v1/engine/status
-./scripts/promote-native-pair.ps1 @promotion -Stage Publish -Tag $newWindowsTag
 ```
 
-Set `$newWindowsTag` to the version printed by both executables prefixed with `v` (for this release, `v1.1.0`). Installation saves the
-previous binaries in the qualification directory. Verify a real chat reply and the desktop
-before publication. Publication checks both remote main revisions, all three successful
-workflow runs on those revisions, and the installed executable hashes.
+The standalone web console starts on port 18081 with `./scripts/start-windows-console.ps1 -ModelsDir 'C:/Models/SC117' -PreviewDir ./docs -Open`. To unload an idle desktop worker, POST an empty JSON object to `/v1/engine/unload`.
 
-### Web search
+## Publishing a Windows pair
 
-The image builds RustXNG v0.32.0 from the pinned [GitLab mirror](https://gitlab.com/sahenjp/rustxng-mirror). On Windows, build that pinned revision with `cargo build --locked --release --no-default-features --bin rustxng` and run the resulting executable through the launcher:
+Build the Rust workspace with `cargo build --release --locked --workspace`. To qualify an upgrade, run the following in an x64 Visual Studio Developer PowerShell with the CUDA 13.5 toolkit. Set the variables to the engine checkout, three original model paths and a new qualification directory.
 
 ```powershell
-./scripts/start-rustxng-full.ps1 -Binary 'C:/Tools/rustxng.exe'
-./scripts/start-windows-console.ps1 -RustXngPort 29483 -PreviewDir ./docs -Open
+./scripts/qualify-native-pair.ps1 -WindowsOnly -EngineRepo $engine -Model $sq10 -AdditionalModel @($sq15,$sq20) -CudaRoot $env:CUDA_PATH -OutputDir $qualification
+$pair = @{ QualificationDir = $qualification; EngineRepo = $engine; Port = 18083 }
+./scripts/promote-native-pair.ps1 @pair -Stage Install -ModelPath $sq10 -Resident -SkipUsbCache
 ```
 
-The launcher validates the upstream `full` profile before starting it. Pass `-Config` for a local RustXNG TOML or YAML override. The appliance reads an optional root-managed `/etc/inkling2/rustxng.toml` and otherwise uses the bundled profile. Enabled web providers receive the search query. Providers that require credentials are available only when explicitly configured. Database engine extensions are omitted from the appliance build.
+Qualification tests CUDA, the tokenizer, one-shot generation and 131,072-context resident generation on all three weights. The receipt binds the sources, binaries and archives by SHA-256. Installation keeps rollback copies and preserves the original directory and desktop shortcuts. Verify the versions, installed chat reply and resident state.
+
+Push the qualified revisions to both main branches and dispatch the OS `release.yml` workflow on main. After OS validation, OS staging and engine CI pass on those revisions, publish with `./scripts/promote-native-pair.ps1 @pair -Stage Publish -Tag v1.5.4`. Each repository publishes checksums for its own assets.
 
 ## Linux diagnostic ISO
 
@@ -130,18 +146,37 @@ On the build host, `os-image/Dockerfile.cuda-builder` builds the Linux engine fo
 
 The writer streams the original SQ-10, SQ-15, SQ-20 and their shared `tokenizer.json` directly from other physical drives, then verifies all four files on the USB. The appliance mounts the model partition read-only with the Linux NTFS3 driver and grants read access to the inference account. `-CheckOnly` performs the source checks without administrator access. Use the machine's UEFI boot menu to launch the installed USB.
 
+### RTX 3080 gpu-unlock from the appliance
+
+The private USB stages `inkling2-gpu-unlock`, which checks out the matching
+`zapabob/rtx3080-cuda135-kernels` revision and delegates to its full automatic
+flow (dependency install, before measurement, DKMS install, kernel command line,
+initramfs rebuild, reboot and after measurement). Run it from the Inkling2
+terminal on the booted USB:
+
+```bash
+sudo inkling2-gpu-unlock            # dry run: check out the kernel suite only
+sudo inkling2-gpu-unlock --apply    # install, reboot and verify automatically
+```
+
+For a USB written before this wrapper was staged into the image, bootstrap it
+from the repository in one line from the Inkling2 terminal, then the same
+automatic flow starts:
+
+```bash
+sudo bash -c 'curl -fsSL https://raw.githubusercontent.com/zapabob/inkling2-os/main/os-image/inkling2-gpu-unlock -o /usr/local/bin/inkling2-gpu-unlock && chmod +x /usr/local/bin/inkling2-gpu-unlock && exec /usr/local/bin/inkling2-gpu-unlock --apply'
+```
+
+The after-measurement JSON is written to
+`/var/lib/rtx3080-gpu-unlock/after.json` and to `rtx3080-unlock-after.json` on
+the `INKLING_MODELS` NTFS partition. The Windows-side verification task
+`RTX3080-GpuUnlock-Verify` reads that file, records the evidence and pushes it
+to `zapabob/rtx3080-cuda135-kernels` on the next Windows sign-in. Requires the
+CUDA 13.5 toolkit or equivalent build dependencies inside the appliance for the
+benchmark stage.
+
 The private appliance enables resident inference. When the GPU and bundled SQ-10 are present, the bridge starts loading SQ-10 in the background while the desktop opens. Selecting another model switches the resident model.
 
 Both Linux images include Wine for 64-bit Windows command-line programs. At the physical console use Ctrl+Alt+F2 to open the unprivileged Inkling2 terminal. Stage approved executables in `/var/lib/inkling2/wine-apps`, then run `wine-inkling2 run PROGRAM.exe` from the terminal. Wine uses a separate display, an isolated network namespace and its own prefix. The installed disk persists the prefix and service state in `/var/lib/inkling2`.
 
-## Paired qualification and release
-
-Run `scripts/qualify-native-pair.ps1` from the x64 Visual Studio Developer PowerShell with the engine checkout, original SQ-10 model, CUDA 13.5 toolkit and an ignored output directory. The gate runs the Rust workspace and tokenizer suites, the CUDA tests and real SQ-10 reference check, then the BIOS, UEFI and installed-disk boot tests. It writes a qualification receipt only after a successful run. The receipt binds both source trees and the packaged assets to checksums.
-
-Publish from the qualified main revisions after their CI and staging workflows pass. `scripts/promote-native-pair.ps1 -Stage Install` checks the qualified source and the archive hashes, replaces the local Windows console binaries, and keeps rollback copies. For the dedicated USB, `scripts/prepare-private-usb.ps1` builds and boots the private disk bundle in QEMU. Pass its verification hashes and original model path to `scripts/write-installed-usb.ps1`. `scripts/promote-native-pair.ps1 -Stage Publish` checks the installed Windows binaries and the verified USB write log before publishing the paired releases. The public ISO supports diagnostics. The private USB carries its own CUDA and model assets.
-
-Read the [architecture](docs/ARCHITECTURE.md), [boot process](docs/BOOT_PROCESS.md), [security model](docs/SECURITY.md), [hardware support](docs/HARDWARE_COMPATIBILITY.md), [limitations](docs/KNOWN_LIMITATIONS.md) and [validation record](docs/V0.1.1_VALIDATION.md).
-
-## Licence
-
-Distributed under the MIT Licence. The [standalone Inkling2 CUDA Engine](https://github.com/zapabob/inkling2-cuda-engine) is a separate project.
+See the [architecture](docs/ARCHITECTURE.md), [boot process](docs/BOOT_PROCESS.md), [security model](docs/SECURITY.md) and [hardware support](docs/HARDWARE_COMPATIBILITY.md). Distributed under the [MIT licence](LICENSE).

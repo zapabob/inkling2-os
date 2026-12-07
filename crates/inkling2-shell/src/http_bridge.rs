@@ -7,11 +7,11 @@
 //! - Strictly typed, allowlisted endpoints (NO arbitrary shell execution endpoint)
 //! - Bounded request body size (256 KiB max)
 
+use inkling2_companion::background_command;
 use std::env;
 use std::io::{BufReader, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 
 use cap_std::{ambient_authority, fs::Dir};
 use serde_json::{Value, json};
+
+use crate::conversation_store::{ConversationStore, fingerprint_from_values};
 
 use inkling2_companion::dynamic_lora::{DynamicLoraAdapter, LoraConfig};
 use inkling2_companion::memory45::Memory45Store;
@@ -50,10 +52,11 @@ pub struct GpuTelemetry {
     pub power_draw_w: f64,
     pub power_limit_w: f64,
     pub clock_sm_mhz: u32,
+    pub compute_cap: String,
 }
 
 /// Parse a single CSV line from:
-/// `nvidia-smi --query-gpu=name,driver_version,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw,power.limit,clocks.sm --format=csv,noheader,nounits`
+/// `nvidia-smi --query-gpu=name,driver_version,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw,power.limit,clocks.sm,compute_cap --format=csv,noheader,nounits`
 pub fn parse_nvidia_smi_csv(line: &str) -> Option<GpuTelemetry> {
     let cols: Vec<&str> = line.split(',').map(str::trim).collect();
     if cols.len() < 9 {
@@ -69,6 +72,7 @@ pub fn parse_nvidia_smi_csv(line: &str) -> Option<GpuTelemetry> {
         power_draw_w: cols[6].parse::<f64>().unwrap_or(0.0),
         power_limit_w: cols[7].parse::<f64>().unwrap_or(0.0),
         clock_sm_mhz: cols[8].parse::<f64>().unwrap_or(0.0) as u32,
+        compute_cap: cols.get(9).copied().unwrap_or_default().to_owned(),
     })
 }
 
@@ -92,10 +96,40 @@ pub fn parse_bench_tc_metrics(output: &str) -> (f64, f64, f64) {
     (bf16, int8, nvfp4)
 }
 
+fn primary_index<'a>(devices: impl Iterator<Item = (&'a str, u64)>) -> Option<usize> {
+    // As in the native engine, choose the largest sm_120a GPU and keep the first tie.
+    devices
+        .enumerate()
+        .filter(|(_, (cap, _))| *cap == "12.0")
+        .max_by_key(|(index, (_, total))| (*total, std::cmp::Reverse(*index)))
+        .map(|(index, _)| index)
+}
+
+fn primary_gpu(devices: &[GpuTelemetry]) -> Option<&GpuTelemetry> {
+    primary_index(
+        devices
+            .iter()
+            .map(|g| (g.compute_cap.as_str(), g.memory_total_mib)),
+    )
+    .and_then(|index| devices.get(index))
+}
+
 pub fn query_live_gpu_telemetry() -> Option<GpuTelemetry> {
-    let out = Command::new("nvidia-smi")
+    let devices = query_gpu_devices()?;
+    primary_gpu(&devices).or_else(|| devices.first()).cloned()
+}
+
+fn query_gpu_devices() -> Option<Vec<GpuTelemetry>> {
+    let csv = query_gpu_csv(
+        "name,driver_version,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw,power.limit,clocks.sm,compute_cap",
+    )?;
+    Some(csv.lines().filter_map(parse_nvidia_smi_csv).collect())
+}
+
+fn query_gpu_csv(fields: &str) -> Option<String> {
+    let out = background_command("nvidia-smi")
         .args([
-            "--query-gpu=name,driver_version,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw,power.limit,clocks.sm",
+            format!("--query-gpu={fields}").as_str(),
             "--format=csv,noheader,nounits",
         ])
         .output()
@@ -103,9 +137,7 @@ pub fn query_live_gpu_telemetry() -> Option<GpuTelemetry> {
     if !out.status.success() {
         return None;
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let first = text.lines().find(|l| !l.trim().is_empty())?;
-    parse_nvidia_smi_csv(first)
+    String::from_utf8(out.stdout).ok()
 }
 
 /// Shared state protected by mutex across HTTP worker threads.
@@ -114,6 +146,7 @@ pub struct BridgeContext {
     pub models_dir: PathBuf,
     pub state_dir: PathBuf,
     pub memory: Mutex<Memory45Store>,
+    pub conversations: Mutex<ConversationStore>,
     pub lora: Mutex<DynamicLoraAdapter>,
     pub voice: VoicePersona,
     voice_slot: Mutex<()>,
@@ -190,6 +223,66 @@ fn completion_json(model: &str, reply: native_inference::NativeReply) -> Value {
         "usage":{"prompt_tokens":reply.prompt_tokens,"completion_tokens":reply.completion_tokens,
                  "total_tokens":reply.prompt_tokens + reply.completion_tokens}
     })
+}
+
+fn conversation_path(ctx: &BridgeContext) -> PathBuf {
+    ctx.state_dir.join("conversations.json")
+}
+
+/// Record the incoming turn and/or the completed reply in one locked write.
+/// Failures are logged but do not change inference: history is a convenience,
+/// not a precondition for answering.
+fn persist_conversation(
+    ctx: &BridgeContext,
+    id: &str,
+    model: &str,
+    messages: Option<&[Value]>,
+    reply: Option<&str>,
+) {
+    let Ok(mut store) = ctx.conversations.lock() else {
+        eprintln!("[Inkling2-Bridge] conversation lock poisoned");
+        return;
+    };
+    let mut changed = false;
+    if let Some(turns) = messages
+        && store.upsert(id, model, turns).is_ok()
+    {
+        changed = true;
+    }
+    if let Some(text) = reply
+        && store.append_reply(id, text).is_ok()
+    {
+        changed = true;
+    }
+    if changed && let Err(e) = store.save_atomic(&conversation_path(ctx)) {
+        eprintln!("[Inkling2-Bridge] conversation history was not saved: {e}");
+    }
+}
+
+/// Opt-in only: an explicit `remember: true` is required before chat text is
+/// copied into Memory45, matching the existing consent model.
+fn remember_user_turn(ctx: &BridgeContext, messages: &[Value]) {
+    let Some(text) = messages.iter().rev().find_map(|m| {
+        (m.get("role").and_then(Value::as_str) == Some("user"))
+            .then(|| m.get("content").and_then(Value::as_str))
+            .flatten()
+    }) else {
+        return;
+    };
+    if text.trim().is_empty() {
+        return;
+    }
+    let Ok(mut slot) = ctx.memory.lock() else {
+        eprintln!("[Inkling2-Bridge] memory lock poisoned");
+        return;
+    };
+    let mut next = slot.clone();
+    let _ = next.insert(text.to_owned(), 0.7);
+    if let Err(e) = next.save_atomic(&ctx.state_dir.join("memory45.ikm")) {
+        eprintln!("[Inkling2-Bridge] memory was not saved after remembered turn: {e}");
+        return;
+    }
+    *slot = next;
 }
 
 // Close-delimited JSON accepts leading whitespace. A heartbeat keeps desktop fetch
@@ -360,7 +453,7 @@ fn forward_chat(ctx: &BridgeContext, body: &Value) -> Option<String> {
             escape_config(key)
         ));
     }
-    let mut child = Command::new("curl")
+    let mut child = background_command("curl")
         .args([
             "--disable",
             "--silent",
@@ -399,6 +492,14 @@ fn forward_chat(ctx: &BridgeContext, body: &Value) -> Option<String> {
         return None;
     }
     String::from_utf8(result.stdout).ok()
+}
+
+fn configured_resident_context() -> usize {
+    env::var("INKLING2_PRELOAD_CONTEXT")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+        .filter(|n| (1..=crate::native_prompt::MAX_CONTEXT_IDS).contains(n))
+        .unwrap_or(4096)
 }
 
 fn ensure_resident(
@@ -441,18 +542,23 @@ fn ensure_resident(
 }
 
 fn read_free_vram() -> Option<u64> {
-    let out = Command::new("nvidia-smi")
-        .args([
-            "--id=0",
-            "--query-gpu=memory.free",
-            "--format=csv,noheader,nounits",
-        ])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    std::str::from_utf8(&out.stdout).ok()?.trim().parse().ok()
+    primary_free_mib(&query_gpu_csv("compute_cap,memory.total,memory.free")?)
+}
+
+fn primary_free_mib(csv: &str) -> Option<u64> {
+    let devices: Vec<_> = csv
+        .lines()
+        .filter_map(|row| {
+            let mut fields = row.split(',').map(str::trim);
+            Some((
+                fields.next()?,
+                fields.next()?.parse::<u64>().ok()?,
+                fields.next()?.parse::<u64>().ok(),
+            ))
+        })
+        .collect();
+    let index = primary_index(devices.iter().map(|&(cap, total, _)| (cap, total)))?;
+    devices[index].2
 }
 
 fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
@@ -483,10 +589,11 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
             "/" | "/index.html" | "/console.js" | "/theme.js" | "/health" | "/favicon.ico"
         )
     );
+    let conversation_route = path == "/v1/conversations" || path.starts_with("/v1/conversations/");
     let inference = matches!(
         (method, path),
         ("GET", "/v1/models") | ("POST", "/v1/chat/completions")
-    );
+    ) || (conversation_route && matches!(method, "GET" | "POST" | "DELETE"));
     if !(public || console_auth || inference && inference_auth) {
         send_error(
             &mut stream,
@@ -525,6 +632,10 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
                 json!({"state":"busy"})
             };
             value["platform"] = json!(std::env::consts::OS);
+            value["allow_idle_load"] = json!(ctx.resident);
+            if ctx.resident {
+                value["context_preference"] = json!(configured_resident_context());
+            }
             send_json(&mut stream, "200 OK", &value.to_string());
         }
         ("POST", "/v1/engine/unload") => {
@@ -544,27 +655,20 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
             );
         }
         ("GET", "/v1/gpu/info") => {
-            if let Some(g) = query_live_gpu_telemetry() {
-                let json = format!(
-                    r#"{{"available":true,"name":"{}","driver_version":"{}","cuda_target":"13.5-sm_120a","memory_used_mib":{},"memory_total_mib":{},"utilization_gpu":{},"temperature_c":{},"power_draw_w":{:.2},"power_limit_w":{:.2},"clock_sm_mhz":{}}}"#,
-                    json_escape(&g.name),
-                    json_escape(&g.driver_version),
-                    g.memory_used_mib,
-                    g.memory_total_mib,
-                    g.utilization_gpu,
-                    g.temperature_c,
-                    g.power_draw_w,
-                    g.power_limit_w,
-                    g.clock_sm_mhz
-                );
-                send_json(&mut stream, "200 OK", &json);
-            } else {
-                send_json(
-                    &mut stream,
-                    "200 OK",
-                    r#"{"available":false,"cuda_target":"13.5-sm_120a"}"#,
-                );
+            let devices = query_gpu_devices().unwrap_or_default();
+            let mut info = json!({"available": false, "cuda_target": "13.5-sm_120a"});
+            if let Some(g) = primary_gpu(&devices).or_else(|| devices.first()) {
+                info = json!({
+                    "available": true, "cuda_target": "13.5-sm_120a", "name": g.name,
+                    "driver_version": g.driver_version, "memory_used_mib": g.memory_used_mib,
+                    "memory_total_mib": g.memory_total_mib, "utilization_gpu": g.utilization_gpu,
+                    "temperature_c": g.temperature_c, "power_draw_w": g.power_draw_w,
+                    "power_limit_w": g.power_limit_w, "clock_sm_mhz": g.clock_sm_mhz,
+                    "other_devices": devices.iter().filter(|d| !std::ptr::eq(*d, g))
+                        .map(|d| &d.name).collect::<Vec<_>>()
+                });
             }
+            send_json(&mut stream, "200 OK", &info.to_string());
         }
         ("GET", "/health") => {
             let mode = if ctx.local_console {
@@ -578,7 +682,16 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
             send_json(&mut stream, "200 OK", &health.to_string());
         }
         ("GET", "/v1/models") => {
-            let models = discover_models(&ctx.models_dir);
+            let mut models = discover_models(&ctx.models_dir);
+            // A new desktop chat selects the first entry until the operator chooses one.
+            if ctx.resident
+                && let Some(preferred) = env::var_os("INKLING2_PRELOAD_MODEL")
+                && let Some(index) = models
+                    .iter()
+                    .position(|m| m.path.file_stem() == Some(preferred.as_os_str()))
+            {
+                models[..=index].rotate_right(1);
+            }
             let mut items = Vec::new();
             for m in models {
                 let id = m
@@ -592,10 +705,112 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
                 );
                 items.push(json!({"id":id, "object":"model", "owned_by":"SC117-Inkling2-OS",
                     "context_length": manifest.as_ref().map(crate::native_prompt::manifest_limit), "bytes":m.file_bytes,
+                    "page_alignment_bytes":m.page_size,
                     "default_output_tokens":limits.default, "max_output_tokens":limits.max}).to_string());
             }
             let json = format!(r#"{{"object":"list","data":[{}]}}"#, items.join(","));
             send_json(&mut stream, "200 OK", &json);
+        }
+        ("GET", "/v1/conversations") => {
+            if let Ok(store) = ctx.conversations.lock() {
+                send_json(
+                    &mut stream,
+                    "200 OK",
+                    &json!({"conversations": store.list()}).to_string(),
+                );
+            } else {
+                send_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    r#"{"error":"conversation lock poisoned"}"#,
+                );
+            }
+        }
+        ("POST", "/v1/conversations") => {
+            let model = extract_json_str(&body, "model").unwrap_or_default();
+            let turns: &[Value] = body
+                .get("messages")
+                .and_then(Value::as_array)
+                .map_or(&[], Vec::as_slice);
+            let id = extract_json_str(&body, "conversation_id")
+                .unwrap_or_else(|| fingerprint_from_values(&model, turns));
+            let Ok(mut store) = ctx.conversations.lock() else {
+                send_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    r#"{"error":"conversation lock poisoned"}"#,
+                );
+                return;
+            };
+            if let Err(e) = store.upsert(&id, &model, turns) {
+                send_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &format!(r#"{{"error":"{}"}}"#, json_escape(&e)),
+                );
+                return;
+            }
+            if let Err(e) = store.save_atomic(&conversation_path(ctx)) {
+                send_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    &format!(r#"{{"error":"{}"}}"#, json_escape(&e)),
+                );
+                return;
+            }
+            let view = store.get(&id).unwrap_or_else(|| json!({}));
+            send_json(
+                &mut stream,
+                "200 OK",
+                &json!({"conversation_id":id, "conversation":view}).to_string(),
+            );
+        }
+        ("GET", path) if path.starts_with("/v1/conversations/") => {
+            let id = &path["/v1/conversations/".len()..];
+            if let Ok(store) = ctx.conversations.lock() {
+                match store.get(id) {
+                    Some(view) => send_json(&mut stream, "200 OK", &view.to_string()),
+                    None => send_json(
+                        &mut stream,
+                        "404 Not Found",
+                        r#"{"error":"conversation not found"}"#,
+                    ),
+                }
+            } else {
+                send_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    r#"{"error":"conversation lock poisoned"}"#,
+                );
+            }
+        }
+        ("DELETE", path) if path.starts_with("/v1/conversations/") => {
+            let id = &path["/v1/conversations/".len()..];
+            let Ok(mut store) = ctx.conversations.lock() else {
+                send_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    r#"{"error":"conversation lock poisoned"}"#,
+                );
+                return;
+            };
+            if !store.remove(id) {
+                send_json(
+                    &mut stream,
+                    "404 Not Found",
+                    r#"{"error":"conversation not found"}"#,
+                );
+                return;
+            }
+            if let Err(e) = store.save_atomic(&conversation_path(ctx)) {
+                send_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    &format!(r#"{{"error":"{}"}}"#, json_escape(&e)),
+                );
+                return;
+            }
+            send_json(&mut stream, "200 OK", &json!({"deleted":true}).to_string());
         }
         ("GET", "/v1/memory/stats") => {
             if let Ok(m) = ctx.memory.lock() {
@@ -625,11 +840,23 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
                 return;
             }
             if let Ok(mut m) = ctx.memory.lock() {
-                let id = m.insert(text, imp);
-                let saved = m.save_atomic(&ctx.state_dir.join("memory45.ikm")).is_ok();
+                let mut next = m.clone();
+                let id = next.insert(text, imp);
+                if next
+                    .save_atomic(&ctx.state_dir.join("memory45.ikm"))
+                    .is_err()
+                {
+                    send_error(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        "could not save memory",
+                    );
+                    return;
+                }
+                *m = next;
                 let s = m.stats();
                 let json = format!(
-                    r#"{{"id":{id},"saved":{saved},"serialized_bytes":{},"budget_bytes":{}}}"#,
+                    r#"{{"id":{id},"saved":true,"serialized_bytes":{},"budget_bytes":{}}}"#,
                     s.serialized_bytes, s.budget_bytes
                 );
                 send_json(&mut stream, "200 OK", &json);
@@ -798,7 +1025,7 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
             if slot.take().is_some() {
                 thread::sleep(Duration::from_millis(250));
             }
-            match Command::new(&ctx.engine_bin).arg("bench-tc").output() {
+            match background_command(&ctx.engine_bin).arg("bench-tc").output() {
                 Ok(o) => {
                     let stderr_log = String::from_utf8_lossy(&o.stderr);
                     let stdout_log = String::from_utf8_lossy(&o.stdout);
@@ -1010,6 +1237,21 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
                 send_error(&mut stream, "404 Not Found", "model absent or ambiguous");
                 return;
             };
+            // Strata and the browser both send the complete message array. A
+            // fingerprint keeps their turns under one thread without changing
+            // either client; an explicit id wins when a client supplies one.
+            let messages: &[Value] = body
+                .get("messages")
+                .and_then(Value::as_array)
+                .map_or(&[], Vec::as_slice);
+            let conversation_id = extract_json_str(&body, "conversation_id")
+                .filter(|id| crate::conversation_store::valid_id(id))
+                .unwrap_or_else(|| fingerprint_from_values(model_id, messages));
+            let remember = body
+                .get("remember")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            persist_conversation(ctx, &conversation_id, model_id, Some(messages), None);
             let mut desktop_body = None;
             let result = (|| {
                 let manifest = crate::native_prompt::load_manifest(&model)
@@ -1030,13 +1272,31 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
                         "requested context exceeds the model manifest limit",
                     ));
                 }
+                let preserve_resident = body["preserve_resident"].as_bool() == Some(true);
+                if preserve_resident && !ctx.resident {
+                    return Err(("409 Conflict", "the bridge is not running in resident mode"));
+                }
+                if preserve_resident && body.get("context_length").is_none() {
+                    capacity = capacity.max(configured_resident_context());
+                }
                 capacity = capacity.min(prompt.model_limit);
                 if ctx.resident {
+                    if preserve_resident
+                        && slot.as_mut().is_some_and(|worker| {
+                            worker.live()
+                                && (worker.model != model.path || worker.capacity < capacity)
+                        })
+                    {
+                        return Err((
+                            "409 Conflict",
+                            "the current resident worker cannot be replaced by this request",
+                        ));
+                    }
                     ensure_resident(ctx, &mut slot, &model, capacity)?;
                 } else {
                     native_inference::admit_model(model.trunk_bytes, read_free_vram(), capacity)?;
                 }
-                if prompt.input_ids.len() > 512
+                if (prompt.input_ids.len() > 512 || max > 128)
                     && (streaming || body["desktop_keepalive"].as_bool() == Some(true))
                 {
                     desktop_body =
@@ -1063,6 +1323,17 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
                 }
                 result
             })();
+            if let Ok(reply) = &result {
+                let text = reply
+                    .message
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                persist_conversation(ctx, &conversation_id, model_id, None, Some(text));
+                if remember {
+                    remember_user_turn(ctx, messages);
+                }
+            }
             if let Some((stop, writer)) = desktop_body {
                 drop(stop);
                 let _ = writer.join();
@@ -1078,7 +1349,11 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
                     return;
                 }
                 let value = match result {
-                    Ok(reply) => completion_json(model_id, reply),
+                    Ok(reply) => {
+                        let mut value = completion_json(model_id, reply);
+                        value["conversation_id"] = json!(conversation_id);
+                        value
+                    }
                     Err((status, message)) => json!({"status":status,"error":message}),
                 };
                 let _ = write!(stream, "{value}");
@@ -1086,11 +1361,11 @@ fn handle_client(mut stream: TcpStream, ctx: &BridgeContext) {
             }
             match result {
                 Ok(reply) if streaming => send_sse_completion(&mut stream, model_id, &reply),
-                Ok(reply) => send_json(
-                    &mut stream,
-                    "200 OK",
-                    &completion_json(model_id, reply).to_string(),
-                ),
+                Ok(reply) => {
+                    let mut value = completion_json(model_id, reply);
+                    value["conversation_id"] = json!(conversation_id);
+                    send_json(&mut stream, "200 OK", &value.to_string())
+                }
                 Err((status, message)) => send_error(&mut stream, status, message),
             }
         }
@@ -1132,9 +1407,36 @@ pub fn run_http_bridge(
         ));
     }
 
-    let memory = Memory45Store::load(&state_dir.join("memory45.ikm")).unwrap_or_default();
-    let lora = DynamicLoraAdapter::load(&state_dir.join("dynamic_lora.iklora"))
-        .unwrap_or_else(|_| DynamicLoraAdapter::new(LoraConfig::default()));
+    let memory_path = state_dir.join("memory45.ikm");
+    let memory = if memory_path.try_exists().map_err(|e| e.to_string())?
+        || state_dir
+            .join("memory45.ikm.bak1")
+            .try_exists()
+            .map_err(|e| e.to_string())?
+    {
+        Memory45Store::load_with_recovery(
+            &memory_path,
+            inkling2_companion::memory45::MAX_MEMORY_BYTES,
+        )?
+    } else {
+        Memory45Store::default()
+    };
+    let conversation_path = state_dir.join("conversations.json");
+    let conversations = match ConversationStore::load(&conversation_path) {
+        Ok(store) => store,
+        Err(e) => {
+            // Do not silently discard history: keep the broken file for repair
+            // and start with an empty store so the bridge still serves chat.
+            eprintln!("[Inkling2-Bridge] conversation history not loaded: {e}; starting empty");
+            ConversationStore::default()
+        }
+    };
+    let adapter_path = state_dir.join("dynamic_lora.iklora");
+    let lora = if adapter_path.try_exists().map_err(|e| e.to_string())? {
+        DynamicLoraAdapter::load(&adapter_path)?
+    } else {
+        DynamicLoraAdapter::new(LoraConfig::default())
+    };
     let bearer_token = usable_token("INKLING2_BRIDGE_TOKEN")?;
     let inference_token = usable_token("INKLING2_INFERENCE_TOKEN")?;
     let local_console = env::var("INKLING2_LOCAL_CONSOLE").is_ok_and(|v| v == "1");
@@ -1181,11 +1483,13 @@ pub fn run_http_bridge(
         .transpose()?;
     let model_listing = Dir::open_ambient_dir(&models_dir, ambient_authority()).ok();
 
+    let neon = NeonRuntime::load(&state_dir)?;
     let ctx = Arc::new(BridgeContext {
         engine_bin,
         models_dir,
         state_dir,
         memory: Mutex::new(memory),
+        conversations: Mutex::new(conversations),
         lora: Mutex::new(lora),
         voice: VoicePersona::default(),
         voice_slot: Mutex::new(()),
@@ -1203,7 +1507,7 @@ pub fn run_http_bridge(
         upstream,
         upstream_model: env::var("INKLING2_UPSTREAM_MODEL").ok(),
         upstream_key,
-        neon: NeonRuntime::new(),
+        neon,
     });
 
     let listener = TcpListener::bind(addr).map_err(|e| format!("bind {addr} failed: {e}"))?;
@@ -1230,10 +1534,17 @@ pub fn run_http_bridge(
             let mut selected = models
                 .iter()
                 .filter(|m| m.path.file_stem().and_then(|v| v.to_str()) == Some(&id));
-            if let Some(model) = selected.next().filter(|_| selected.next().is_none())
-                && let Ok(mut slot) = state.inference_slot.lock()
+            let Some(model) = selected.next().filter(|_| selected.next().is_none()) else {
+                return;
+            };
+            let requested = configured_resident_context();
+            let limit = crate::native_prompt::load_manifest(model)
+                .as_ref()
+                .map_or(4096, crate::native_prompt::manifest_limit);
+            if let Ok(mut slot) = state.inference_slot.lock()
                 && slot.is_none()
-                && let Err((_, reason)) = ensure_resident(&state, &mut slot, model, 4096)
+                && let Err((_, reason)) =
+                    ensure_resident(&state, &mut slot, model, requested.min(limit))
             {
                 eprintln!("Model preload: {reason}");
             }
@@ -1273,4 +1584,23 @@ pub fn run_http_bridge(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod gpu_selection_tests {
+    use super::primary_free_mib;
+
+    #[test]
+    fn admission_uses_free_memory_on_the_largest_compatible_device() {
+        assert_eq!(
+            primary_free_mib("8.6, 10240, 10000\n12.0, 12288, 9000\n12.0, 16384, 6000"),
+            Some(6000)
+        );
+        assert_eq!(
+            primary_free_mib("12.0, 16384, 6000\n12.0, 16384, 8000"),
+            Some(6000)
+        );
+        assert_eq!(primary_free_mib("8.6, 10240, 10000"), None);
+        assert_eq!(primary_free_mib("12.0, 16384, N/A"), None);
+    }
 }

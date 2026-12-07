@@ -1,6 +1,6 @@
 //! Search through an operator-selected local RustXNG instance.
 
-use std::process::Command;
+use inkling2_companion::background_command;
 
 use serde_json::{Value, json};
 use url::Url;
@@ -14,7 +14,7 @@ pub fn search(port: u16, query: &str) -> Result<Value, &'static str> {
         .append_pair("q", query)
         .append_pair("format", "json")
         .append_pair("max_results", "12");
-    let response = Command::new("curl")
+    let response = background_command("curl")
         .args([
             "--disable",
             "--silent",
